@@ -1,53 +1,14 @@
 const { validationResult } = require('express-validator');
 const { callGroq } = require('../services/aiService');
 const { buildSystemDesignPrompt } = require('../services/promptTemplates');
-const { refundQuota } = require('../middleware/quotaMiddleware');
+const { safeRefund } = require('../middleware/quotaMiddleware');
+const { parseAiJson } = require('../utils/parseAiJson');
 const History = require('../models/History');
 
 const formatValidationErrors = (errors) =>
   errors.array().map((e) => ({ field: e.path, message: e.msg }));
 
-const extractJsonObject = (raw) => {
-  if (typeof raw !== 'string') throw new Error('No JSON object found in response');
-  const start = raw.indexOf('{');
-  if (start === -1) throw new Error('No JSON object found in response');
-
-  let depth = 0;
-  let inString = false;
-  let escape = false;
-
-  for (let i = start; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escape) {
-        escape = false;
-      } else if (ch === '\\') {
-        escape = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-    } else if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return raw.slice(start, i + 1);
-    }
-  }
-
-  const end = raw.lastIndexOf('}');
-  if (end <= start) throw new Error('No JSON object found in response');
-  return raw.slice(start, end + 1);
-};
-
-const safeRefund = async (req) => {
-  if (req.user?.id && typeof refundQuota === 'function') {
-    await refundQuota(req.user.id, req.quotaCharge?.cost || 1).catch((err) => {
-      console.warn('[quota] Refund failed:', err.message);
-    });
-  }
-};
+const HTML_ENTITY_RE = /&(?:lt|gt|amp|quot|apos|nbsp|#\d{1,7}|#x[0-9a-fA-F]{1,6});/iy;
 
 const sanitizeMermaid = (diagram) => {
   if (!diagram) return '';
@@ -86,6 +47,15 @@ const sanitizeMermaid = (diagram) => {
     }
 
     if (!isSequenceDiagram) {
+      if (ch === '&') {
+        HTML_ENTITY_RE.lastIndex = i;
+        const entityMatch = HTML_ENTITY_RE.exec(cleaned);
+        if (entityMatch) {
+          out += entityMatch[0];
+          i += entityMatch[0].length - 1;
+          continue;
+        }
+      }
       if (ch === '|' && cleaned[i + 1] === '>') {
         out += '|';
         i += 1;
@@ -132,18 +102,17 @@ const generate = async (req, res, next) => {
 
     let result;
     try {
-      const jsonStr = extractJsonObject(raw);
-      result = JSON.parse(jsonStr);
+      result = parseAiJson(raw, 'system design');
 
       if (result && typeof result.mermaidDiagram === 'string') {
         result.mermaidDiagram = sanitizeMermaid(result.mermaidDiagram);
       }
     } catch (err) {
       await safeRefund(req);
-      if (process.env.NODE_ENV === 'production') {
-        console.error('[system-design] JSON Parse Error:', err.message, `(chars=${raw?.length || 0})`);
-      } else {
+      if (process.env.NODE_ENV === 'development') {
         console.error('[system-design] JSON Parse Error:', err.message, `(preview=${String(raw).slice(0, 300)})`);
+      } else {
+        console.error('[system-design] JSON Parse Error:', err.message, `(chars=${raw?.length || 0})`);
       }
       return res.status(502).json({ success: false, message: 'AI returned malformed response. Please try again.' });
     }

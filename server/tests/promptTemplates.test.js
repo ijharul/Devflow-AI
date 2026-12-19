@@ -6,6 +6,7 @@ const {
   buildRepoSystemDesignPrompt,
   buildRepoDevOpsPrompt,
   buildDeployAssistantPrompt,
+  buildErrorDebuggerPrompt,
   buildInterviewQuestionPrompt,
   buildWhatIfPrompt,
 } = require('../src/services/promptTemplates');
@@ -91,5 +92,17 @@ describe('promptTemplates security and correctness', () => {
     assert.equal(prompt.user.includes('[object Object]'), false);
     assert.ok(prompt.user.includes('Add read replicas'));
     assert.ok(prompt.user.includes('Move sessions to Redis'));
+  });
+
+  it('includes severity field in buildErrorDebuggerPrompt schema', () => {
+    const prompt = buildErrorDebuggerPrompt('TypeError: x is undefined', 'x.y()', 'js');
+    assert.ok(prompt.system.includes('"severity": "critical|high|medium|low|info"'));
+  });
+
+  it('caps oversized currentSystem JSON in buildWhatIfPrompt', () => {
+    const hugeSystem = { description: 'x'.repeat(20000) };
+    const prompt = buildWhatIfPrompt(hugeSystem, 'Add caching', []);
+    assert.ok(prompt.user.includes('[truncated from '));
+    assert.ok(prompt.user.length < 13000);
   });
 });

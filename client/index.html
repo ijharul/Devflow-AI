@@ -4,8 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="description" content="DevFlow is a developer workflow and architecture studio for system design, diagrams, DevOps planning, and code analysis." />
-    <meta name="theme-color" content="#F8F9FA" media="(prefers-color-scheme: light)" />
-    <meta name="theme-color" content="#1F2329" media="(prefers-color-scheme: dark)" />
+    <meta name="theme-color" content="#F8F9FA" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -23,6 +22,10 @@
           }
         } catch (_) {}
         document.documentElement.dataset.theme = theme;
+        var meta = document.querySelector('meta[name="theme-color"]');
+        if (meta) {
+          meta.setAttribute('content', theme === 'dark' ? '#1F2329' : '#F8F9FA');
+        }
       })();
     </script>
     <title>DevFlow — Developer Workflow &amp; Architecture Studio</title>

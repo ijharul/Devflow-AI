@@ -20,8 +20,23 @@ router.post(
   '/analyze',
   protect,
   [
-    body('code').trim().notEmpty().withMessage('Code is required').isLength({ max: 10000 }),
-    body('language').optional().trim(),
+    body('code')
+      .isString()
+      .withMessage('Code must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('Code is required')
+      .isLength({ max: 10000 })
+      .withMessage('Code must be at most 10000 characters'),
+    body('language')
+      .optional({ values: 'null' })
+      .isString()
+      .withMessage('Language must be a string')
+      .bail()
+      .trim()
+      .isLength({ max: 100 })
+      .withMessage('Language must be at most 100 characters'),
   ],
   handleValidation,
   checkQuota,

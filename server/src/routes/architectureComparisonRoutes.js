@@ -22,9 +22,31 @@ router.post(
   '/compare',
   protect,
   [
-    body('archA').trim().notEmpty().isLength({ max: 2000 }),
-    body('archB').trim().notEmpty().isLength({ max: 2000 }),
-    body('context').optional().isLength({ max: 1000 }),
+    body('archA')
+      .isString()
+      .withMessage('Architecture A must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('Architecture A is required')
+      .isLength({ max: 2000 })
+      .withMessage('Architecture A must be at most 2000 characters'),
+    body('archB')
+      .isString()
+      .withMessage('Architecture B must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('Architecture B is required')
+      .isLength({ max: 2000 })
+      .withMessage('Architecture B must be at most 2000 characters'),
+    body('context')
+      .optional({ values: 'null' })
+      .isString()
+      .withMessage('Context must be a string')
+      .bail()
+      .isLength({ max: 1000 })
+      .withMessage('Context must be at most 1000 characters'),
   ],
   handleValidation,
   checkQuota,

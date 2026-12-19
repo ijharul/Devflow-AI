@@ -8,6 +8,7 @@ import {
   Info,
   Code2,
 } from 'lucide-react';
+import { toDisplayText } from '../../utils/displayText';
 
 const SEV = {
   critical: {
@@ -61,12 +62,47 @@ export default function AnalysisOutput({ data }) {
     );
   }
 
-  const components = Array.isArray(data.components) ? data.components : [];
-  const suggestions = Array.isArray(data.suggestions) ? data.suggestions : [];
+  const isObjectData = Boolean(data && typeof data === 'object' && !Array.isArray(data));
+  const languageText = isObjectData ? toDisplayText(data.language).trim() : '';
+  const architectureText = isObjectData ? toDisplayText(data.architecture).trim() : '';
+  const summaryText = isObjectData ? toDisplayText(data.summary).trim() : '';
+  const hasExplicitSuggestions = isObjectData && Array.isArray(data.suggestions);
+  const components =
+    isObjectData && Array.isArray(data.components)
+      ? data.components.filter((item) => item != null)
+      : [];
+  const suggestions = hasExplicitSuggestions
+    ? data.suggestions.filter((item) => item != null)
+    : [];
+  const hasAnalysisContent = Boolean(
+    languageText ||
+      architectureText ||
+      summaryText ||
+      components.length > 0 ||
+      suggestions.length > 0
+  );
+
+  if (!hasAnalysisContent) {
+    return (
+      <div className="card empty-state" style={{ marginTop: '1.5rem' }}>
+        <Lightbulb size={24} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
+        <p style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-2)', overflowWrap: 'anywhere' }}>
+          No suggestions returned
+        </p>
+        <p style={{ fontSize: '0.8rem', color: 'var(--text-3)', overflowWrap: 'anywhere' }}>
+          The analyzer did not return any findings for this snippet. Try adding more context and run it again.
+        </p>
+      </div>
+    );
+  }
 
   const counts = suggestions.reduce(
     (acc, item) => {
-      const key = typeof item?.severity === 'string' ? item.severity.toLowerCase() : 'info';
+      const rawSeverity =
+        item && typeof item === 'object' && !Array.isArray(item)
+          ? toDisplayText(item.severity) || 'info'
+          : 'info';
+      const key = rawSeverity.trim().toLowerCase();
       if (key === 'critical') acc.critical += 1;
       else if (key === 'warning') acc.warning += 1;
       else acc.info += 1;
@@ -190,7 +226,7 @@ export default function AnalysisOutput({ data }) {
         id={activePanelId}
         aria-labelledby={activeTabId}
         tabIndex={0}
-        style={{ padding: '1.25rem 1.5rem' }}
+        style={{ padding: '1.25rem 1.5rem', minWidth: 0 }}
       >
         {tab === 'overview' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
@@ -198,11 +234,11 @@ export default function AnalysisOutput({ data }) {
               className="grid-auto"
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
                 gap: '0.875rem',
               }}
             >
-              <div className="panel-muted" style={{ padding: '1rem' }}>
+              <div className="panel-muted" style={{ padding: '1rem', minWidth: 0 }}>
                 <p className="eyebrow" style={{ marginBottom: '0.4rem' }}>
                   Language
                 </p>
@@ -212,13 +248,14 @@ export default function AnalysisOutput({ data }) {
                     fontWeight: 600,
                     fontSize: '0.9375rem',
                     fontFamily: 'var(--font-display)',
+                    overflowWrap: 'anywhere',
                   }}
                 >
-                  {data.language || '—'}
+                  {languageText || '—'}
                 </p>
               </div>
 
-              <div className="panel-muted" style={{ padding: '1rem' }}>
+              <div className="panel-muted" style={{ padding: '1rem', minWidth: 0 }}>
                 <p className="eyebrow" style={{ marginBottom: '0.4rem' }}>
                   Architecture Pattern
                 </p>
@@ -228,13 +265,14 @@ export default function AnalysisOutput({ data }) {
                     fontWeight: 600,
                     fontSize: '0.9375rem',
                     fontFamily: 'var(--font-display)',
+                    overflowWrap: 'anywhere',
                   }}
                 >
-                  {data.architecture || '—'}
+                  {architectureText || '—'}
                 </p>
               </div>
 
-              <div className="panel-muted" style={{ padding: '1rem' }}>
+              <div className="panel-muted" style={{ padding: '1rem', minWidth: 0 }}>
                 <p className="eyebrow" style={{ marginBottom: '0.4rem' }}>
                   Findings
                 </p>
@@ -246,6 +284,7 @@ export default function AnalysisOutput({ data }) {
                     gap: '0.45rem',
                     fontSize: '0.8125rem',
                     fontVariantNumeric: 'tabular-nums',
+                    overflowWrap: 'anywhere',
                   }}
                 >
                   <span style={{ fontWeight: 600, color: 'var(--text-1)' }}>
@@ -262,7 +301,11 @@ export default function AnalysisOutput({ data }) {
                           ? 'var(--red)'
                           : counts.warning > 0
                             ? 'var(--yellow)'
-                            : 'var(--green)',
+                            : !hasExplicitSuggestions
+                              ? 'var(--text-3)'
+                              : suggestions.length > 0
+                                ? 'var(--blue)'
+                                : 'var(--green)',
                     }}
                   >
                     {counts.critical > 0
@@ -271,13 +314,15 @@ export default function AnalysisOutput({ data }) {
                         ? `${counts.warning} warning${counts.warning === 1 ? '' : 's'}`
                         : suggestions.length > 0
                           ? `${counts.info} note${counts.info === 1 ? '' : 's'}`
-                          : 'Clean'}
+                          : hasExplicitSuggestions
+                            ? 'Clean'
+                            : 'No suggestions returned'}
                   </span>
                 </div>
               </div>
             </div>
 
-            <div className="panel-muted" style={{ padding: '1.125rem' }}>
+            <div className="panel-muted" style={{ padding: '1.125rem', minWidth: 0 }}>
               <p className="eyebrow" style={{ marginBottom: '0.5rem' }}>
                 Summary
               </p>
@@ -287,9 +332,10 @@ export default function AnalysisOutput({ data }) {
                   fontSize: '0.875rem',
                   lineHeight: 1.7,
                   whiteSpace: 'pre-wrap',
+                  overflowWrap: 'anywhere',
                 }}
               >
-                {data.summary || 'No summary provided.'}
+                {summaryText || 'No summary provided.'}
               </p>
             </div>
           </div>
@@ -299,7 +345,7 @@ export default function AnalysisOutput({ data }) {
           components.length === 0 ? (
             <div className="empty-state">
               <Puzzle size={20} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-3)' }}>
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-3)', overflowWrap: 'anywhere' }}>
                 No components identified in this snippet.
               </p>
             </div>
@@ -308,105 +354,120 @@ export default function AnalysisOutput({ data }) {
               className="grid-auto"
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))',
                 gap: '0.875rem',
               }}
             >
-              {components.map((c, i) => (
-                <div
-                  key={`${c?.name || 'component'}-${i}`}
-                  className="panel-muted"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'flex-start',
-                    gap: '0.875rem',
-                    padding: '1rem',
-                    minWidth: 0,
-                  }}
-                >
+              {components.map((c, i) => {
+                const isObj = Boolean(c && typeof c === 'object' && !Array.isArray(c));
+                const name = isObj ? toDisplayText(c.name) : toDisplayText(c);
+                const type = isObj ? toDisplayText(c.type) : '';
+                const lineReference = isObj ? toDisplayText(c.lineReference) : '';
+                const description = isObj ? toDisplayText(c.description) : '';
+                return (
                   <div
+                    key={`${name || 'component'}-${i}`}
+                    className="panel-muted"
                     style={{
-                      width: 28,
-                      height: 28,
-                      background: 'var(--accent-soft)',
-                      border: '1px solid var(--accent-border)',
-                      borderRadius: 'var(--radius-sm)',
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      flexShrink: 0,
-                      fontSize: '0.7rem',
-                      fontWeight: 700,
-                      fontFamily: 'var(--font-mono)',
-                      fontVariantNumeric: 'tabular-nums',
-                      color: 'var(--accent)',
+                      alignItems: 'flex-start',
+                      gap: '0.875rem',
+                      padding: '1rem',
+                      minWidth: 0,
+                      maxWidth: '100%',
                     }}
                   >
-                    {String(i + 1).padStart(2, '0')}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
                     <div
                       style={{
+                        width: 28,
+                        height: 28,
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-border)',
+                        borderRadius: 'var(--radius-sm)',
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '0.45rem',
-                        marginBottom: '0.375rem',
-                        flexWrap: 'wrap',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        fontSize: '0.7rem',
+                        fontWeight: 700,
+                        fontFamily: 'var(--font-mono)',
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'var(--accent)',
                       }}
                     >
-                      <span
+                      {String(i + 1).padStart(2, '0')}
+                    </div>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div
                         style={{
-                          fontSize: '0.875rem',
-                          fontWeight: 600,
-                          color: 'var(--text-1)',
-                          fontFamily: 'var(--font-display)',
-                          overflowWrap: 'anywhere',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '0.45rem',
+                          marginBottom: '0.375rem',
+                          flexWrap: 'wrap',
                         }}
                       >
-                        {c?.name || `Component ${i + 1}`}
-                      </span>
-                      {c?.type && (
                         <span
-                          className="badge"
                           style={{
-                            background: 'var(--bg-elevated)',
-                            color: 'var(--text-2)',
-                            borderColor: 'var(--border)',
+                            fontSize: '0.875rem',
+                            fontWeight: 600,
+                            color: 'var(--text-1)',
+                            fontFamily: 'var(--font-display)',
+                            overflowWrap: 'anywhere',
+                            minWidth: 0,
                           }}
                         >
-                          {c.type}
+                          {name || `Component ${i + 1}`}
                         </span>
-                      )}
-                      {c?.lineReference && (
-                        <code
+                        {type && (
+                          <span
+                            className="badge"
+                            style={{
+                              background: 'var(--bg-elevated)',
+                              color: 'var(--text-2)',
+                              borderColor: 'var(--border)',
+                              maxWidth: '100%',
+                              whiteSpace: 'normal',
+                              overflowWrap: 'anywhere',
+                            }}
+                          >
+                            {type}
+                          </span>
+                        )}
+                        {lineReference && (
+                          <code
+                            style={{
+                              fontSize: '0.68rem',
+                              color: 'var(--text-3)',
+                              background: 'var(--bg-elevated)',
+                              border: '1px solid var(--border-sub)',
+                              borderRadius: 'var(--radius-xs)',
+                              padding: '1px 6px',
+                              fontFamily: 'var(--font-mono)',
+                              maxWidth: '100%',
+                              overflowWrap: 'anywhere',
+                            }}
+                          >
+                            {lineReference}
+                          </code>
+                        )}
+                      </div>
+                      {description && (
+                        <p
                           style={{
-                            fontSize: '0.68rem',
+                            fontSize: '0.8125rem',
                             color: 'var(--text-3)',
-                            background: 'var(--bg-elevated)',
-                            border: '1px solid var(--border-sub)',
-                            borderRadius: 'var(--radius-xs)',
-                            padding: '1px 6px',
-                            fontFamily: 'var(--font-mono)',
+                            lineHeight: 1.6,
+                            overflowWrap: 'anywhere',
                           }}
                         >
-                          {c.lineReference}
-                        </code>
+                          {description}
+                        </p>
                       )}
                     </div>
-                    {c?.description && (
-                      <p
-                        style={{
-                          fontSize: '0.8125rem',
-                          color: 'var(--text-3)',
-                          lineHeight: 1.6,
-                        }}
-                      >
-                        {c.description}
-                      </p>
-                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )
         )}
@@ -415,8 +476,10 @@ export default function AnalysisOutput({ data }) {
           suggestions.length === 0 ? (
             <div className="empty-state">
               <Lightbulb size={20} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-3)' }}>
-                No improvement suggestions reported.
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-3)', overflowWrap: 'anywhere' }}>
+                {hasExplicitSuggestions
+                  ? 'No improvement suggestions reported.'
+                  : 'No suggestions returned.'}
               </p>
             </div>
           ) : (
@@ -451,18 +514,23 @@ export default function AnalysisOutput({ data }) {
               </div>
 
               {suggestions.map((s, i) => {
-                const severityKey =
-                  typeof s?.severity === 'string' ? s.severity.toLowerCase() : 'info';
+                const isObj = Boolean(s && typeof s === 'object' && !Array.isArray(s));
+                const rawSeverity = isObj ? toDisplayText(s.severity) || 'info' : 'info';
+                const severityKey = rawSeverity.trim().toLowerCase();
                 const { icon: Icon, color, bg, border, label } = SEV[severityKey] || SEV.info;
+                const title = isObj ? toDisplayText(s.title) : '';
+                const description = isObj ? toDisplayText(s.description) : toDisplayText(s);
                 return (
                   <div
-                    key={`${s?.title || 'suggestion'}-${i}`}
+                    key={`${title || 'suggestion'}-${i}`}
                     style={{
                       background: bg,
                       border: `1px solid ${border}`,
                       borderLeft: `3px solid ${color}`,
                       borderRadius: 'var(--radius)',
                       padding: '0.95rem 1rem',
+                      minWidth: 0,
+                      maxWidth: '100%',
                     }}
                   >
                     <div
@@ -471,7 +539,7 @@ export default function AnalysisOutput({ data }) {
                         alignItems: 'center',
                         gap: '0.5rem',
                         flexWrap: 'wrap',
-                        marginBottom: s?.description ? '0.4rem' : 0,
+                        marginBottom: description ? '0.4rem' : 0,
                       }}
                     >
                       <Icon size={14} style={{ color, flexShrink: 0 }} aria-hidden="true" />
@@ -482,6 +550,9 @@ export default function AnalysisOutput({ data }) {
                           background: 'var(--bg-elevated)',
                           borderColor: border,
                           textTransform: 'uppercase',
+                          maxWidth: '100%',
+                          whiteSpace: 'normal',
+                          overflowWrap: 'anywhere',
                         }}
                       >
                         {label}
@@ -491,21 +562,24 @@ export default function AnalysisOutput({ data }) {
                           fontSize: '0.875rem',
                           fontWeight: 600,
                           color: 'var(--text-1)',
+                          overflowWrap: 'anywhere',
+                          minWidth: 0,
                         }}
                       >
-                        {s?.title || 'Recommendation'}
+                        {title || 'Recommendation'}
                       </span>
                     </div>
-                    {s?.description && (
+                    {description && (
                       <p
                         style={{
                           fontSize: '0.8125rem',
                           lineHeight: 1.65,
                           color: 'var(--text-2)',
                           marginLeft: '1.375rem',
+                          overflowWrap: 'anywhere',
                         }}
                       >
-                        {s.description}
+                        {description}
                       </p>
                     )}
                   </div>

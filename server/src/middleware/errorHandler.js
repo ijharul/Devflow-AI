@@ -25,13 +25,24 @@ const errorHandler = (err, req, res, next) => {
     return res.status(400).json({ success: false, message: 'Invalid JSON payload' });
   }
 
-  // ── Mongoose duplicate-key error (e.g. unique email index) ───────────────
+  // ── Mongoose duplicate-key error (e.g. unique email or compound Repo index)
   if (err.code === 11000) {
-    const field = Object.keys(err.keyValue || {})[0] || 'field';
-    const friendlyMessage =
-      field === 'email'
-        ? 'An account with this email already exists'
-        : `A record with this ${field} already exists`;
+    const keys = Object.keys(err.keyPattern || err.keyValue || {});
+    const errMsg = String(err.message || '');
+    const isRepoDuplicate =
+      keys.includes('fullName') ||
+      keys.includes('repoUrl') ||
+      (keys.includes('user') && keys.includes('name')) ||
+      /user_1_fullName_1|fullName|repoUrl/i.test(errMsg);
+    let friendlyMessage;
+    if (isRepoDuplicate) {
+      friendlyMessage = 'This repository is already imported';
+    } else if (keys.includes('email') || /\bemail\b/i.test(errMsg)) {
+      friendlyMessage = 'An account with this email already exists';
+    } else {
+      const field = keys[0] || 'field';
+      friendlyMessage = `A record with this ${field} already exists`;
+    }
     return res.status(409).json({ success: false, message: friendlyMessage });
   }
 
@@ -67,9 +78,10 @@ const errorHandler = (err, req, res, next) => {
     console.error(`[error] ${req.method} ${req.originalUrl} →`, err);
   }
 
-  // Fail closed: expose raw 500 details and stack only in development
+  // Fail closed: expose raw 500+ details and stack only in development,
+  // unless the error is explicitly marked safe to expose.
   const message =
-    statusCode >= 500 && !isDevelopment
+    statusCode >= 500 && !isDevelopment && err.expose !== true
       ? 'Internal server error'
       : err.message || 'Something went wrong';
 

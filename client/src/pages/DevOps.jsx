@@ -1,13 +1,15 @@
-import { useState, useMemo, useCallback } from 'react';
-import { Container, Send, Download, RotateCcw, Copy, Check } from 'lucide-react';
+import { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { Container, Send, Download, RotateCcw, Copy, Check, AlertTriangle } from 'lucide-react';
 import apiClient from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
 import { sanitizeFilename, downloadTextFile } from '../utils/download';
 import { useClipboard } from '../utils/useClipboard';
 import PageHeader from '../components/common/PageHeader';
-import PipelineOutput from '../components/DevOps/PipelineOutput';
+import PipelineOutput, { formatStep } from '../components/DevOps/PipelineOutput';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import ErrorMessage from '../components/common/ErrorMessage';
+
+const MAX_FRAMEWORK_LENGTH = 500;
 
 const APP_TYPES = [
   { label: 'MERN', desc: 'MongoDB, Express, React, Node' },
@@ -56,6 +58,12 @@ const buildArtifacts = (data) => {
   return items;
 };
 
+const getCodeFence = (content) => {
+  const matches = String(content || '').match(/`{3,}/g);
+  const maxRun = matches ? Math.max(...matches.map((m) => m.length)) : 0;
+  return '`'.repeat(Math.max(3, maxRun + 1));
+};
+
 const buildBundleMarkdown = (artifacts, data, appType, framework) => {
   const heading = `# Deployment Config — ${appType || 'Application'}${framework ? ` (${framework})` : ''}`;
   const sections = [heading];
@@ -65,15 +73,20 @@ const buildBundleMarkdown = (artifacts, data, appType, framework) => {
       artifact.key === 'githubActionsYaml'
         ? '.github/workflows/ci-cd.yml'
         : artifact.filename;
-    sections.push(`## ${title}\n\n\`\`\`${artifact.fence}\n${artifact.content.trim()}\n\`\`\``);
+    const trimmedContent = artifact.content.trim();
+    const fenceMarker = getCodeFence(trimmedContent);
+    sections.push(
+      `## ${title}\n\n${fenceMarker}${artifact.fence}\n${trimmedContent}\n${fenceMarker}`
+    );
   }
 
   if (Array.isArray(data?.deploymentSteps) && data.deploymentSteps.length > 0) {
-    sections.push(
-      `## Deployment Steps\n\n${data.deploymentSteps
-        .map((step, i) => `${i + 1}. ${step}`)
-        .join('\n')}`
-    );
+    const steps = data.deploymentSteps.map(formatStep).filter(Boolean);
+    if (steps.length > 0) {
+      sections.push(
+        `## Deployment Steps\n\n${steps.map((step, i) => `${i + 1}. ${step}`).join('\n')}`
+      );
+    }
   }
 
   return sections.join('\n\n');
@@ -90,6 +103,20 @@ export default function DevOps() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const abortControllerRef = useRef(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inFlightRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
+
   const artifacts = useMemo(() => buildArtifacts(result), [result]);
 
   const bundleMarkdown = useMemo(() => {
@@ -103,22 +130,49 @@ export default function DevOps() {
   }, [appType, artifacts, result, resultMeta.appType, resultMeta.framework]);
 
   const handleGenerate = useCallback(async () => {
-    if (!appType || loading) return;
+    if (!appType || inFlightRef.current || loading) return;
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    inFlightRef.current = true;
+
     setLoading(true);
     setError('');
     const trimmedNotes = framework.trim();
 
     try {
-      const { data } = await apiClient.post('/devops/generate', {
-        appType,
-        framework: trimmedNotes,
-      });
-      setResult(data?.data ?? null);
+      const { data } = await apiClient.post(
+        '/devops/generate',
+        {
+          appType,
+          framework: trimmedNotes,
+        },
+        { signal: controller.signal }
+      );
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!data?.data) {
+        throw new Error('Server returned an empty deployment config. Please try again.');
+      }
+      setResult(data.data);
       setResultMeta({ appType, framework: trimmedNotes });
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        err?.name === 'AbortError' ||
+        err?.name === 'CanceledError' ||
+        err?.code === 'ERR_CANCELED'
+      ) {
+        return;
+      }
       setError(err?.message || 'Failed to generate deployment configs. Please try again.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   }, [appType, framework, loading]);
 
@@ -205,6 +259,7 @@ export default function DevOps() {
                 <button
                   key={label}
                   type="button"
+                  disabled={loading}
                   aria-pressed={selected}
                   onClick={() => setAppType(label)}
                   style={{
@@ -213,7 +268,8 @@ export default function DevOps() {
                     borderRadius: 'var(--radius)',
                     border: `1px solid ${selected ? 'var(--accent-border)' : 'var(--border)'}`,
                     background: selected ? 'var(--accent-soft)' : 'var(--bg-surface)',
-                    cursor: 'pointer',
+                    cursor: loading ? 'not-allowed' : 'pointer',
+                    opacity: loading ? 0.55 : 1,
                     fontFamily: 'var(--font-sans)',
                   }}
                 >
@@ -258,6 +314,7 @@ export default function DevOps() {
             type="text"
             value={framework}
             onChange={(e) => setFramework(e.target.value)}
+            maxLength={MAX_FRAMEWORK_LENGTH}
             className="input"
             style={{ padding: '0.6875rem 0.875rem' }}
             placeholder="e.g. PostgreSQL, Redis cache, deploys to AWS ECS or Fly.io"
@@ -312,6 +369,19 @@ export default function DevOps() {
         />
       )}
 
+      {error && result && (
+        <div
+          className="alert alert-warning"
+          role="status"
+          style={{ marginTop: '0.75rem', alignItems: 'center' }}
+        >
+          <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <span>
+            Showing the previous config{resultMeta.appType ? ` for ${resultMeta.appType}` : ''} below. Your latest request failed.
+          </span>
+        </div>
+      )}
+
       {result && (
         <div
           aria-busy={loading}
@@ -321,6 +391,33 @@ export default function DevOps() {
             transition: 'opacity 0.15s ease',
           }}
         >
+          {resultMeta.appType && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: '0.5rem',
+                marginBottom: '0.75rem',
+              }}
+            >
+              <span className="badge badge-blue">{resultMeta.appType}</span>
+              {resultMeta.framework && (
+                <span
+                  className="badge badge-neutral"
+                  style={{
+                    maxWidth: '100%',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                  }}
+                  title={resultMeta.framework}
+                >
+                  {resultMeta.framework}
+                </span>
+              )}
+            </div>
+          )}
+
           {artifacts.length > 0 && (
             <div
               className="card"

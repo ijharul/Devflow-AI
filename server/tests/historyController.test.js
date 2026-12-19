@@ -134,4 +134,52 @@ describe('historyController', () => {
     assert.equal(res.statusCode, 400);
     assert.equal(res.body.success, false);
   });
+
+  it('getAll supports ?sort=recent and keeps starred-first default sort', async () => {
+    const capturedSorts = [];
+    History.find = () => ({
+      select() { return this; },
+      sort(spec) { capturedSorts.push(spec); return this; },
+      skip() { return this; },
+      limit() { return this; },
+      async lean() { return []; },
+    });
+    History.countDocuments = async () => 0;
+
+    const userId = '507f1f77bcf86cd799439011';
+    const resRecent = createMockRes();
+    await historyController.getAll({ user: { id: userId }, query: { sort: 'recent' } }, resRecent, (err) => { throw err; });
+    assert.equal(resRecent.statusCode, 200);
+    assert.deepEqual(capturedSorts[0], { createdAt: -1 });
+
+    const resDefault = createMockRes();
+    await historyController.getAll({ user: { id: userId }, query: {} }, resDefault, (err) => { throw err; });
+    assert.equal(resDefault.statusCode, 200);
+    assert.deepEqual(capturedSorts[1], { starred: -1, createdAt: -1 });
+  });
+
+  it('getAll caps pageNum at 10000 and clamps below 1', async () => {
+    const capturedSkips = [];
+    History.find = () => ({
+      select() { return this; },
+      sort() { return this; },
+      skip(n) { capturedSkips.push(n); return this; },
+      limit() { return this; },
+      async lean() { return []; },
+    });
+    History.countDocuments = async () => 0;
+
+    const userId = '507f1f77bcf86cd799439011';
+    const resHigh = createMockRes();
+    await historyController.getAll({ user: { id: userId }, query: { page: '999999', limit: '20' } }, resHigh, (err) => { throw err; });
+    assert.equal(resHigh.statusCode, 200);
+    assert.equal(resHigh.body.data.page, 10000);
+    assert.equal(capturedSkips[0], 9999 * 20);
+
+    const resLow = createMockRes();
+    await historyController.getAll({ user: { id: userId }, query: { page: '-5', limit: '20' } }, resLow, (err) => { throw err; });
+    assert.equal(resLow.statusCode, 200);
+    assert.equal(resLow.body.data.page, 1);
+    assert.equal(capturedSkips[1], 0);
+  });
 });

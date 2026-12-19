@@ -1,26 +1,12 @@
-import { useState } from 'react';
 import { AlertCircle, RefreshCw, X } from 'lucide-react';
 
 export default function ErrorMessage({ message, onRetry, onDismiss }) {
-  const [dismissed, setDismissed] = useState(false);
-  const [prevMessage, setPrevMessage] = useState(message);
-
-  if (message !== prevMessage) {
-    setPrevMessage(message);
-    setDismissed(false);
-  }
-
-  if (!message || dismissed) return null;
+  if (!message) return null;
 
   const displayMessage =
     typeof message === 'string' ? message : message?.message || String(message);
-
-  const handleDismiss = () => {
-    setDismissed(true);
-    if (typeof onDismiss === 'function') {
-      onDismiss();
-    }
-  };
+  const hasRetry = typeof onRetry === 'function';
+  const hasDismiss = typeof onDismiss === 'function';
 
   return (
     <div
@@ -43,47 +29,50 @@ export default function ErrorMessage({ message, onRetry, onDismiss }) {
         {displayMessage}
       </span>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
-        {typeof onRetry === 'function' ? (
-          <button
-            type="button"
-            className="btn-secondary"
-            onClick={onRetry}
-            style={{
-              padding: '0.25rem 0.6rem',
-              fontSize: '0.75rem',
-              minHeight: 30,
-              gap: '0.35rem',
-            }}
-          >
-            <RefreshCw size={12} aria-hidden="true" />
-            <span>Retry</span>
-          </button>
-        ) : null}
+      {hasRetry || hasDismiss ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', flexShrink: 0 }}>
+          {hasRetry ? (
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={onRetry}
+              style={{
+                padding: '0.25rem 0.6rem',
+                fontSize: '0.75rem',
+                minHeight: 30,
+                gap: '0.35rem',
+              }}
+            >
+              <RefreshCw size={12} aria-hidden="true" />
+              <span>Retry</span>
+            </button>
+          ) : null}
 
-        <button
-          type="button"
-          onClick={handleDismiss}
-          aria-label="Dismiss error"
-          title="Dismiss error"
-          style={{
-            width: 32,
-            height: 32,
-            borderRadius: 'var(--radius-xs)',
-            border: 'none',
-            background: 'transparent',
-            color: 'var(--red)',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-            opacity: 0.8,
-          }}
-        >
-          <X size={15} aria-hidden="true" />
-        </button>
-      </div>
+          {hasDismiss ? (
+            <button
+              type="button"
+              onClick={onDismiss}
+              aria-label="Dismiss error"
+              title="Dismiss error"
+              style={{
+                width: 32,
+                height: 32,
+                borderRadius: 'var(--radius-xs)',
+                border: 'none',
+                background: 'transparent',
+                color: 'var(--red)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <X size={15} aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }

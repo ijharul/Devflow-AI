@@ -5,7 +5,18 @@ const jwt = require('jsonwebtoken');
 const { register, login, getMe, forgotPassword, resetPassword } = require('../controllers/authController');
 const { protect } = require('../middleware/authMiddleware');
 
-const getClientUrl = () => (process.env.CLIENT_URL || '').replace(/\/+$/, '');
+const getClientUrl = () => (process.env.CLIENT_URL || '').trim().replace(/\/+$/, '');
+
+const hasStrategy = (name) =>
+  typeof passport._strategy === 'function' && Boolean(passport._strategy(name));
+
+const ensureOAuthStrategy = (name) => (req, res, next) => {
+  if (!hasStrategy(name)) {
+    res.set('Referrer-Policy', 'no-referrer');
+    return res.redirect(`${getClientUrl()}/login?error=oauth_unavailable`);
+  }
+  return next();
+};
 
 const handleValidation = (req, res, next) => {
   const errors = validationResult(req);
@@ -20,18 +31,18 @@ const handleValidation = (req, res, next) => {
 };
 
 const registerValidation = [
-  body('name').trim().notEmpty().withMessage('Name is required').isLength({ min: 2, max: 50 }).withMessage('Name must be between 2 and 50 characters'),
-  body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+  body('name').isString().trim().notEmpty().withMessage('Name is required').isLength({ min: 2, max: 50 }).withMessage('Name must be between 2 and 50 characters'),
+  body('email').isString().trim().toLowerCase().isEmail().withMessage('Valid email is required'),
   body('password').isString().isLength({ min: 8, max: 72 }).withMessage('Password must be between 8 and 72 characters'),
 ];
 
 const loginValidation = [
-  body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+  body('email').isString().trim().toLowerCase().isEmail().withMessage('Valid email is required'),
   body('password').isString().notEmpty().withMessage('Password is required'),
 ];
 
 const forgotPasswordValidation = [
-  body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+  body('email').isString().trim().toLowerCase().isEmail().withMessage('Valid email is required'),
 ];
 
 const resetPasswordValidation = [
@@ -46,10 +57,19 @@ router.post('/forgot-password', forgotPasswordValidation, handleValidation, forg
 router.post('/reset-password', resetPasswordValidation, handleValidation, resetPassword);
 
 // Google OAuth
-router.get('/google', passport.authenticate('google', { scope: ['profile', 'email'], session: false }));
+router.get(
+  '/google',
+  ensureOAuthStrategy('google'),
+  passport.authenticate('google', { scope: ['profile', 'email'], session: false })
+);
 
 router.get(
   '/google/callback',
+  (req, res, next) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    return next();
+  },
+  ensureOAuthStrategy('google'),
   (req, res, next) =>
     passport.authenticate('google', {
       failureRedirect: `${getClientUrl()}/login?error=google_failed`,
@@ -62,7 +82,7 @@ router.get(
     const token = jwt.sign(
       { id: req.user._id, email: req.user.email, name: req.user.name },
       process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+      { algorithm: 'HS256', expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
     );
     // Redirect to frontend with token in query — frontend stores it
     const baseUrl = getClientUrl();

@@ -7,11 +7,11 @@ const isValidObjectId = (id) => typeof id === 'string' && mongoose.Types.ObjectI
 
 /**
  * GET /api/history
- * Query params: type, starred, page, limit
+ * Query params: type, starred, sort, page, limit
  */
 const getAll = async (req, res, next) => {
   try {
-    const { type = 'all', starred, page = 1, limit = 30 } = req.query;
+    const { type = 'all', starred, sort, page = 1, limit = 30 } = req.query;
 
     const filter = { user: req.user.id };
 
@@ -38,14 +38,15 @@ const getAll = async (req, res, next) => {
       }
     }
 
-    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const pageNum = Math.min(10000, Math.max(1, parseInt(page, 10) || 1));
     const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 30));
     const skip = (pageNum - 1) * limitNum;
+    const sortSpec = sort === 'recent' ? { createdAt: -1 } : { starred: -1, createdAt: -1 };
 
     const [items, total] = await Promise.all([
       History.find(filter)
         .select('-result')
-        .sort({ starred: -1, createdAt: -1 })
+        .sort(sortSpec)
         .skip(skip)
         .limit(limitNum)
         .lean(),

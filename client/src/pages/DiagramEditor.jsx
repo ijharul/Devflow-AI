@@ -1,5 +1,5 @@
-import { useState, useEffect, useRef, useCallback, useSyncExternalStore } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   PenSquare,
   Eye,
@@ -20,6 +20,8 @@ import CopyButton from '../components/common/CopyButton';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
 import { sanitizeMermaidSource, renderSafeMermaid } from '../utils/mermaidConfig';
+import { sanitizeSvgElement } from '../utils/svgSanitizer';
+import { useMediaQuery } from '../utils/useMediaQuery';
 import { sanitizeFilename, downloadBlob } from '../utils/download';
 
 const DRAFT_STORAGE_KEY = 'devflow_diagram_draft';
@@ -133,50 +135,40 @@ const QUICK_REFERENCE = [
   { type: 'State', syntax: 'stateDiagram-v2', note: 'Transitions and lifecycle states' },
 ];
 
-function useMediaQuery(query) {
-  const subscribe = useCallback(
-    (onStoreChange) => {
-      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-        return () => {};
-      }
-      const mql = window.matchMedia(query);
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', onStoreChange);
-        return () => mql.removeEventListener('change', onStoreChange);
-      }
-      mql.addListener(onStoreChange);
-      return () => mql.removeListener(onStoreChange);
-    },
-    [query]
-  );
-
-  const getSnapshot = useCallback(
-    () =>
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia(query).matches
-        : false,
-    [query]
-  );
-
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
-}
-
 function readStoredDraft() {
   try {
     const saved = window.localStorage.getItem(DRAFT_STORAGE_KEY);
-    if (typeof saved === 'string' && saved.trim()) {
-      return saved;
+    if (typeof saved !== 'string' || !saved.trim()) {
+      return { code: '', title: '' };
+    }
+    try {
+      const parsed = JSON.parse(saved);
+      if (parsed && typeof parsed === 'object' && typeof parsed.code === 'string' && parsed.code.trim()) {
+        return {
+          code: parsed.code,
+          title: typeof parsed.title === 'string' ? parsed.title.trim() : '',
+        };
+      }
+      return { code: '', title: '' };
+    } catch {
+      // Backward compatibility for legacy plain-string drafts.
+      return { code: saved, title: '' };
     }
   } catch {
     // Ignore storage access errors (private browsing, quota, disabled storage).
   }
-  return '';
+  return { code: '', title: '' };
 }
 
-function writeStoredDraft(value) {
+function writeStoredDraft(draft) {
   try {
-    if (typeof value === 'string' && value.length > 0) {
-      window.localStorage.setItem(DRAFT_STORAGE_KEY, value);
+    const nextCode = typeof draft === 'string' ? draft : draft?.code;
+    const nextTitle = typeof draft === 'object' && typeof draft?.title === 'string' ? draft.title.trim() : '';
+    if (typeof nextCode === 'string' && nextCode.trim().length > 0) {
+      window.localStorage.setItem(
+        DRAFT_STORAGE_KEY,
+        JSON.stringify({ code: nextCode, title: nextTitle })
+      );
     } else {
       window.localStorage.removeItem(DRAFT_STORAGE_KEY);
     }
@@ -221,74 +213,27 @@ function extractSvgDimensions(svgEl) {
   return { width: 800, height: 600 };
 }
 
-const FORBIDDEN_SVG_TAGS = new Set([
-  'script',
-  'iframe',
-  'object',
-  'embed',
-  'link',
-  'meta',
-  'base',
-  'form',
-]);
-
-const SVG_URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'data']);
-
-function isUnsafeSvgUrl(value) {
-  const normalized = String(value || '').replace(/\s+/g, '').toLowerCase();
-  if (!normalized || normalized.startsWith('#')) return false;
-  if (normalized.startsWith('http://') || normalized.startsWith('https://')) return false;
-  if (/^data:image\/(png|jpe?g|webp|gif);/.test(normalized)) return false;
-  return true;
-}
-
-function sanitizeSvgToNode(rawSvg) {
-  const parser = new DOMParser();
-  let doc = parser.parseFromString(rawSvg, 'image/svg+xml');
-  let svgEl = doc.querySelector('svg');
-
-  if (!svgEl || doc.querySelector('parsererror')) {
-    doc = parser.parseFromString(rawSvg, 'text/html');
-    svgEl = doc.querySelector('svg');
+function parseAndSanitizeSvg(rawSvg) {
+  if (typeof rawSvg !== 'string' || !rawSvg.trim()) {
+    throw new Error('Diagram renderer returned an empty SVG.');
   }
-
-  if (!svgEl || svgEl.localName.toLowerCase() !== 'svg') {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(rawSvg, 'image/svg+xml');
+  if (doc.querySelector('parsererror')) {
+    throw new Error('Diagram renderer produced invalid SVG markup.');
+  }
+  const root = doc.documentElement;
+  if (!root || (root.localName || root.tagName || '').toLowerCase() !== 'svg') {
     throw new Error('Diagram renderer did not produce a valid SVG element.');
   }
-
-  for (const el of Array.from(svgEl.querySelectorAll('*'))) {
-    const tag = (el.localName || el.tagName || '').toLowerCase();
-    if (FORBIDDEN_SVG_TAGS.has(tag)) {
-      el.remove();
-      continue;
-    }
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-      } else if (SVG_URL_ATTRS.has(name) && isUnsafeSvgUrl(attr.value)) {
-        el.removeAttribute(attr.name);
-      } else if (
-        name === 'style' &&
-        /(expression\s*\(|javascript:|vbscript:|url\s*\(\s*['"]?\s*javascript:)/i.test(attr.value)
-      ) {
-        el.removeAttribute(attr.name);
-      }
-    }
+  if (root.namespaceURI && root.namespaceURI !== 'http://www.w3.org/2000/svg') {
+    throw new Error('Diagram renderer produced an unexpected SVG namespace.');
   }
-
-  for (const attr of Array.from(svgEl.attributes)) {
-    const name = attr.name.toLowerCase();
-    if (name.startsWith('on') || (SVG_URL_ATTRS.has(name) && isUnsafeSvgUrl(attr.value))) {
-      svgEl.removeAttribute(attr.name);
-    }
+  const cleanEl = sanitizeSvgElement(root);
+  if (!cleanEl) {
+    throw new Error('Diagram renderer did not produce a valid SVG element.');
   }
-
-  if (!svgEl.getAttribute('xmlns')) {
-    svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-  }
-
-  return document.importNode(svgEl, true);
+  return document.importNode(cleanEl, true);
 }
 
 function getInitialEditorState(locationState) {
@@ -302,27 +247,36 @@ function getInitialEditorState(locationState) {
     };
   }
   const stored = readStoredDraft();
-  if (stored) {
-    return { code: stored, title: '' };
+  if (stored.code) {
+    return stored;
   }
   return { code: TEMPLATES[0].code, title: '' };
 }
 
+function getFocusableElements(container) {
+  if (!container) return [];
+  return Array.from(
+    container.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el instanceof HTMLElement && el.offsetParent !== null);
+}
+
 export default function DiagramEditor() {
   const location = useLocation();
+  const navigate = useNavigate();
   const { isDark } = useTheme();
   const toast = useToast();
   const isStacked = useMediaQuery('(max-width: 1024px)');
 
-  const [code, setCode] = useState(() => getInitialEditorState(location.state).code);
-  const [diagramTitle, setDiagramTitle] = useState(() =>
-    typeof location.state?.code === 'string' && location.state.code.trim() && typeof location.state?.title === 'string'
-      ? location.state.title.trim()
-      : ''
-  );
+  const [initialDraft] = useState(() => getInitialEditorState(location.state));
+  const [code, setCode] = useState(initialDraft.code);
+  const [diagramTitle, setDiagramTitle] = useState(initialDraft.title);
   const [isDirty, setIsDirty] = useState(false);
   const [hasSvg, setHasSvg] = useState(false);
+  const [renderedTheme, setRenderedTheme] = useState(null);
   const [svgSize, setSvgSize] = useState({ width: 0, height: 0 });
+  const [renderVersion, setRenderVersion] = useState(0);
   const [renderError, setRenderError] = useState('');
   const [rendering, setRendering] = useState(false);
   const [expandPreview, setExpandPreview] = useState(false);
@@ -335,14 +289,20 @@ export default function DiagramEditor() {
   const svgHostRef = useRef(null);
   const sanitizedSvgRef = useRef('');
   const textareaRef = useRef(null);
+  const modalRef = useRef(null);
   const cancelModalBtnRef = useRef(null);
+  const previouslyFocusedRef = useRef(null);
   const debounceTimerRef = useRef(null);
   const autosaveTimerRef = useRef(null);
   const renderSeqRef = useRef(0);
   const isMountedRef = useRef(true);
+  const prevIsDarkRef = useRef(isDark);
+  const codeRef = useRef(initialDraft.code);
+  const titleRef = useRef(initialDraft.title);
+  const isDirtyRef = useRef(false);
   const lastHandoffRef = useRef(
     typeof location.state?.code === 'string' && location.state.code.trim()
-      ? `${location.state.title || ''}::${location.state.code}`
+      ? `${typeof location.state?.title === 'string' ? location.state.title.trim() : ''}::${location.state.code}`
       : ''
   );
 
@@ -355,45 +315,105 @@ export default function DiagramEditor() {
     };
   }, []);
 
-  // Support navigating here again with new router handoff state
+  useEffect(() => {
+    codeRef.current = code;
+    titleRef.current = diagramTitle;
+    isDirtyRef.current = isDirty;
+  }, [code, diagramTitle, isDirty]);
+
+  const clearRenderedSvg = useCallback(() => {
+    sanitizedSvgRef.current = '';
+    svgHostRef.current?.replaceChildren();
+    setHasSvg(false);
+    setRenderedTheme(null);
+    setSvgSize({ width: 0, height: 0 });
+    setRenderError('');
+  }, []);
+
+  const invalidatePendingRender = useCallback(() => {
+    renderSeqRef.current += 1;
+    clearTimeout(debounceTimerRef.current);
+    clearRenderedSvg();
+    setRendering(false);
+  }, [clearRenderedSvg]);
+
+  const applyPendingAction = useCallback((action) => {
+    if (!action) return;
+    const nextTitle = typeof action.title === 'string' ? action.title.trim() : '';
+    invalidatePendingRender();
+    setCode(action.code);
+    setDiagramTitle(nextTitle);
+    setIsDirty(false);
+    setFitMode(true);
+    setZoom(1);
+    setPendingAction(null);
+    writeStoredDraft({ code: action.code, title: nextTitle });
+  }, [invalidatePendingRender]);
+
+  // Support initial and in-app router handoff state, clearing location.state after consuming
   useEffect(() => {
     const incomingCode = typeof location.state?.code === 'string' && location.state.code.trim()
       ? location.state.code
       : '';
-    if (!incomingCode) return;
+    if (!incomingCode) {
+      lastHandoffRef.current = '';
+      return;
+    }
+
     const incomingTitle = typeof location.state?.title === 'string' ? location.state.title.trim() : '';
     const key = `${incomingTitle}::${incomingCode}`;
-    if (key === lastHandoffRef.current) return;
+    const alreadyLoadedInitial = key === lastHandoffRef.current;
     lastHandoffRef.current = key;
-    setCode(incomingCode);
-    setDiagramTitle(incomingTitle);
-    setIsDirty(false);
-    setFitMode(true);
-    setZoom(1);
-    writeStoredDraft(incomingCode);
-  }, [location.state]);
 
-  // Debounced autosave to localStorage
+    // Clear location.state so refreshing (F5) preserves autosaved edits instead of reverting.
+    navigate(location.pathname, { replace: true, state: null });
+
+    if (alreadyLoadedInitial) {
+      writeStoredDraft({ code: incomingCode, title: incomingTitle });
+      return;
+    }
+
+    if (incomingCode === codeRef.current && incomingTitle === titleRef.current) {
+      return;
+    }
+
+    if (isDirtyRef.current && codeRef.current.trim() && incomingCode !== codeRef.current) {
+      setPendingAction({
+        code: incomingCode,
+        title: incomingTitle,
+        label: incomingTitle ? `Open "${incomingTitle}"` : 'Load incoming diagram',
+      });
+      return;
+    }
+
+    applyPendingAction({ code: incomingCode, title: incomingTitle });
+  }, [location.state, location.pathname, navigate, applyPendingAction]);
+
+  // Debounced autosave of { code, title } to localStorage
   useEffect(() => {
     clearTimeout(autosaveTimerRef.current);
     autosaveTimerRef.current = setTimeout(() => {
-      writeStoredDraft(code);
+      writeStoredDraft({ code, title: diagramTitle });
     }, 350);
     return () => clearTimeout(autosaveTimerRef.current);
-  }, [code]);
+  }, [code, diagramTitle]);
+
+  // Derived visibility guards so stale SVGs/errors never flash on empty source or theme change
+  const hasCode = Boolean(code.trim());
+  const isThemeStale = renderedTheme !== null && renderedTheme !== isDark;
+  const visibleHasSvg = hasSvg && !isThemeStale && hasCode;
+  const visibleRenderError = isThemeStale || !hasCode ? '' : renderError;
+  const isRenderingVisible = rendering && hasCode;
 
   // Safe Mermaid rendering with sequence guard against stale async races
   const renderDiagram = useCallback(async (src) => {
     const seq = ++renderSeqRef.current;
     const cleaned = sanitizeMermaidSource(src);
+    const targetIsDark = isDark;
 
     if (!cleaned) {
       if (isMountedRef.current && seq === renderSeqRef.current) {
-        sanitizedSvgRef.current = '';
-        svgHostRef.current?.replaceChildren();
-        setHasSvg(false);
-        setSvgSize({ width: 0, height: 0 });
-        setRenderError('');
+        clearRenderedSvg();
         setRendering(false);
       }
       return;
@@ -405,7 +425,7 @@ export default function DiagramEditor() {
 
     try {
       const id = `editor-${seq}`;
-      const rendered = await renderSafeMermaid(id, cleaned, isDark ? 'dark' : 'light');
+      const rendered = await renderSafeMermaid(id, cleaned, targetIsDark ? 'dark' : 'light');
       const nextSvg = typeof rendered === 'string' ? rendered : rendered?.svg || '';
 
       if (!isMountedRef.current || seq !== renderSeqRef.current) return;
@@ -414,45 +434,79 @@ export default function DiagramEditor() {
         throw new Error('Diagram renderer returned an empty SVG.');
       }
 
-      const cleanNode = sanitizeSvgToNode(nextSvg);
+      const cleanNode = parseAndSanitizeSvg(nextSvg);
       sanitizedSvgRef.current = new XMLSerializer().serializeToString(cleanNode);
 
       const host = svgHostRef.current;
       if (host) {
         host.replaceChildren(cleanNode);
-        const dims = extractSvgDimensions(cleanNode);
-        setSvgSize(dims);
       }
 
-      setHasSvg(true);
+      setSvgSize(extractSvgDimensions(cleanNode));
       setRenderError('');
+      setRenderedTheme(targetIsDark);
+      setHasSvg(true);
+      setRenderVersion((v) => v + 1);
     } catch (err) {
       if (!isMountedRef.current || seq !== renderSeqRef.current) return;
       const rawMessage = err?.message ? String(err.message) : 'Syntax error in diagram';
-      sanitizedSvgRef.current = '';
-      svgHostRef.current?.replaceChildren();
-      setHasSvg(false);
-      setSvgSize({ width: 0, height: 0 });
+      clearRenderedSvg();
+      setRenderedTheme(targetIsDark);
       setRenderError(rawMessage.trim());
     } finally {
       if (isMountedRef.current && seq === renderSeqRef.current) {
         setRendering(false);
       }
     }
-  }, [isDark]);
+  }, [isDark, clearRenderedSvg]);
 
   useEffect(() => {
     clearTimeout(debounceTimerRef.current);
+    const themeChanged = prevIsDarkRef.current !== isDark;
+    prevIsDarkRef.current = isDark;
+
+    if (!code.trim()) {
+      renderSeqRef.current += 1;
+      sanitizedSvgRef.current = '';
+      svgHostRef.current?.replaceChildren();
+      return undefined;
+    }
+
+    if (themeChanged) {
+      renderSeqRef.current += 1;
+      sanitizedSvgRef.current = '';
+      svgHostRef.current?.replaceChildren();
+      debounceTimerRef.current = setTimeout(() => {
+        renderDiagram(code);
+      }, 0);
+      return () => clearTimeout(debounceTimerRef.current);
+    }
+
     debounceTimerRef.current = setTimeout(() => {
       renderDiagram(code);
     }, 450);
     return () => clearTimeout(debounceTimerRef.current);
-  }, [code, renderDiagram]);
+  }, [code, isDark, renderDiagram]);
+
+  // Measure SVG dimensions after the container is visible (!visibleRenderError && visibleHasSvg)
+  useEffect(() => {
+    if (!visibleHasSvg || visibleRenderError || renderVersion === 0) return undefined;
+    const frameId = window.requestAnimationFrame(() => {
+      if (!isMountedRef.current) return;
+      const svgEl = svgHostRef.current?.querySelector('svg');
+      if (!svgEl) return;
+      const dims = extractSvgDimensions(svgEl);
+      setSvgSize((prev) =>
+        prev.width === dims.width && prev.height === dims.height ? prev : dims
+      );
+    });
+    return () => window.cancelAnimationFrame(frameId);
+  }, [visibleHasSvg, visibleRenderError, renderVersion]);
 
   // Apply zoom / fit sizing directly on rendered SVG without CSS transform clipping
   useEffect(() => {
     const svgEl = svgHostRef.current?.querySelector('svg');
-    if (!svgEl || !hasSvg) return;
+    if (!svgEl || !visibleHasSvg) return;
 
     const dims = svgSize.width > 0 && svgSize.height > 0 ? svgSize : extractSvgDimensions(svgEl);
     svgEl.style.display = 'block';
@@ -466,37 +520,58 @@ export default function DiagramEditor() {
       svgEl.style.width = `${Math.round(dims.width * zoom)}px`;
       svgEl.style.height = `${Math.round(dims.height * zoom)}px`;
     }
-  }, [hasSvg, svgSize, zoom, fitMode]);
+  }, [visibleHasSvg, svgSize, zoom, fitMode]);
 
-  // Escape key & focus for discard confirmation modal
+  // Modal focus trap, Escape close, and focus restoration
   useEffect(() => {
     if (!pendingAction) return undefined;
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancelModalBtnRef.current?.focus();
+
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
+        e.preventDefault();
         setPendingAction(null);
+        return;
+      }
+      if (e.key === 'Tab') {
+        const focusables = getFocusableElements(modalRef.current);
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (e.shiftKey) {
+          if (active === first || !modalRef.current?.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !modalRef.current?.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      const prev = previouslyFocusedRef.current;
+      previouslyFocusedRef.current = null;
+      if (prev && prev.isConnected) {
+        prev.focus();
+      }
+    };
   }, [pendingAction]);
 
   const activeTemplate = TEMPLATES.find((t) => t.code === code);
   const exportBaseName = sanitizeFilename(diagramTitle || activeTemplate?.label || 'diagram', 'diagram');
   const displayFilename = `${exportBaseName}.mmd`;
   const lineCount = code ? code.split('\n').length : 0;
-
-  const applyPendingAction = useCallback((action) => {
-    if (!action) return;
-    setCode(action.code);
-    setDiagramTitle(action.title || '');
-    setIsDirty(false);
-    setFitMode(true);
-    setZoom(1);
-    setRenderError('');
-    setPendingAction(null);
-    writeStoredDraft(action.code);
-  }, []);
+  const canExport = visibleHasSvg && !visibleRenderError;
 
   const requestCodeChange = (nextCode, nextTitle, label) => {
     if (nextCode === code) return;
@@ -516,8 +591,12 @@ export default function DiagramEditor() {
   };
 
   const handleEditorChange = (e) => {
-    setCode(e.target.value);
+    const nextValue = e.target.value;
+    setCode(nextValue);
     setIsDirty(true);
+    if (!nextValue.trim()) {
+      invalidatePendingRender();
+    }
   };
 
   const handleEditorKeyDown = (e) => {
@@ -558,10 +637,58 @@ export default function DiagramEditor() {
     setZoom(1);
   };
 
+  const buildExportSvg = ({ includeDarkBg = false } = {}) => {
+    if (!sanitizedSvgRef.current) return null;
+    const svgEl = svgHostRef.current?.querySelector('svg');
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(sanitizedSvgRef.current, 'image/svg+xml');
+    const exportSvg = doc.querySelector('svg') || svgEl?.cloneNode(true);
+    if (!exportSvg) return null;
+
+    const { width: rawW, height: rawH } = extractSvgDimensions(svgEl || exportSvg);
+    exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    exportSvg.setAttribute('width', String(rawW));
+    exportSvg.setAttribute('height', String(rawH));
+    exportSvg.style.width = '';
+    exportSvg.style.height = '';
+    exportSvg.style.maxWidth = '';
+    exportSvg.style.display = '';
+
+    if (includeDarkBg && isDark && !exportSvg.querySelector('[data-export-bg="true"]')) {
+      let bgX = 0;
+      let bgY = 0;
+      let bgW = rawW;
+      let bgH = rawH;
+      const viewBoxAttr = exportSvg.getAttribute('viewBox');
+      if (viewBoxAttr) {
+        const parts = viewBoxAttr.trim().split(/[\s,]+/).map(Number);
+        if (parts.length === 4 && parts.every(Number.isFinite) && parts[2] > 0 && parts[3] > 0) {
+          [bgX, bgY, bgW, bgH] = parts;
+        }
+      }
+      const bgRect = doc.createElementNS('http://www.w3.org/2000/svg', 'rect');
+      bgRect.setAttribute('data-export-bg', 'true');
+      bgRect.setAttribute('x', String(bgX));
+      bgRect.setAttribute('y', String(bgY));
+      bgRect.setAttribute('width', String(bgW));
+      bgRect.setAttribute('height', String(bgH));
+      bgRect.setAttribute('fill', '#262B33');
+      exportSvg.insertBefore(bgRect, exportSvg.firstChild);
+    }
+
+    return {
+      serialized: new XMLSerializer().serializeToString(exportSvg),
+      width: rawW,
+      height: rawH,
+    };
+  };
+
   const handleDownloadSVG = () => {
-    if (!sanitizedSvgRef.current) return;
+    if (!canExport || !sanitizedSvgRef.current) return;
     try {
-      const blob = new Blob([sanitizedSvgRef.current], { type: 'image/svg+xml;charset=utf-8' });
+      const exported = buildExportSvg({ includeDarkBg: true });
+      const payload = exported?.serialized || sanitizedSvgRef.current;
+      const blob = new Blob([payload], { type: 'image/svg+xml;charset=utf-8' });
       downloadBlob(blob, `${exportBaseName}.svg`);
       toast.success(`${exportBaseName}.svg`, { title: 'SVG exported' });
     } catch (err) {
@@ -570,7 +697,7 @@ export default function DiagramEditor() {
   };
 
   const handleDownloadPNG = () => {
-    if (!sanitizedSvgRef.current) return;
+    if (!canExport || !sanitizedSvgRef.current) return;
     const svgEl = svgHostRef.current?.querySelector('svg');
     if (!svgEl) {
       toast.error('Diagram preview is not ready to export.');
@@ -579,23 +706,16 @@ export default function DiagramEditor() {
 
     let objectUrl = '';
     try {
-      const { width: rawW, height: rawH } = extractSvgDimensions(svgEl);
+      const exported = buildExportSvg({ includeDarkBg: false });
+      if (!exported) {
+        throw new Error('Diagram preview is not ready to export.');
+      }
+
+      const { width: rawW, height: rawH, serialized } = exported;
       const scale = Math.min(2, 4096 / Math.max(rawW, rawH, 1));
       const canvasW = Math.max(1, Math.round(rawW * scale));
       const canvasH = Math.max(1, Math.round(rawH * scale));
 
-      const parser = new DOMParser();
-      const doc = parser.parseFromString(sanitizedSvgRef.current, 'image/svg+xml');
-      const exportSvg = doc.querySelector('svg') || svgEl.cloneNode(true);
-      exportSvg.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-      exportSvg.setAttribute('width', String(rawW));
-      exportSvg.setAttribute('height', String(rawH));
-      exportSvg.style.width = '';
-      exportSvg.style.height = '';
-      exportSvg.style.maxWidth = '';
-      exportSvg.style.display = '';
-
-      const serialized = new XMLSerializer().serializeToString(exportSvg);
       const svgBlob = new Blob([serialized], { type: 'image/svg+xml;charset=utf-8' });
       objectUrl = URL.createObjectURL(svgBlob);
 
@@ -607,10 +727,11 @@ export default function DiagramEditor() {
         throw new Error('Canvas 2D context is unavailable in this browser.');
       }
 
-      ctx.fillStyle = isDark ? '#1F2329' : '#F8F9FA';
+      ctx.fillStyle = isDark ? '#262B33' : '#FFFFFF';
       ctx.fillRect(0, 0, canvasW, canvasH);
 
       const img = new Image();
+      img.crossOrigin = 'anonymous';
       const revokeLater = (urlToRevoke) => {
         if (!urlToRevoke) return;
         window.setTimeout(() => {
@@ -619,10 +740,15 @@ export default function DiagramEditor() {
       };
 
       img.onload = () => {
+        if (!isMountedRef.current) {
+          revokeLater(objectUrl);
+          return;
+        }
         try {
           ctx.drawImage(img, 0, 0, canvasW, canvasH);
           canvas.toBlob(
             (pngBlob) => {
+              if (!isMountedRef.current) return;
               if (!pngBlob) {
                 toast.error('Unable to generate PNG image.');
                 return;
@@ -633,7 +759,9 @@ export default function DiagramEditor() {
             'image/png'
           );
         } catch (drawErr) {
-          toast.error(drawErr?.message || 'PNG export failed.');
+          if (isMountedRef.current) {
+            toast.error(drawErr?.message || 'PNG export failed.');
+          }
         } finally {
           revokeLater(objectUrl);
         }
@@ -641,7 +769,9 @@ export default function DiagramEditor() {
 
       img.onerror = () => {
         revokeLater(objectUrl);
-        toast.error('Could not rasterize diagram to PNG.');
+        if (isMountedRef.current) {
+          toast.error('Could not rasterize diagram to PNG.');
+        }
       };
 
       img.src = objectUrl;
@@ -654,7 +784,7 @@ export default function DiagramEditor() {
   };
 
   return (
-    <div style={{ maxWidth: '100%', margin: '0 auto' }}>
+    <div className="page" style={{ maxWidth: '100%' }}>
       <PageHeader
         eyebrow="Diagrams"
         icon={PenSquare}
@@ -678,9 +808,9 @@ export default function DiagramEditor() {
             <button
               type="button"
               onClick={handleDownloadSVG}
-              disabled={!hasSvg || Boolean(renderError)}
+              disabled={!canExport}
               className="btn-secondary"
-              style={{ opacity: !hasSvg || renderError ? 0.5 : 1, cursor: !hasSvg || renderError ? 'not-allowed' : 'pointer' }}
+              style={{ opacity: !canExport ? 0.5 : 1, cursor: !canExport ? 'not-allowed' : 'pointer' }}
               aria-label="Download diagram as SVG"
             >
               <Download size={14} aria-hidden="true" />
@@ -689,9 +819,9 @@ export default function DiagramEditor() {
             <button
               type="button"
               onClick={handleDownloadPNG}
-              disabled={!hasSvg || Boolean(renderError)}
+              disabled={!canExport}
               className="btn-secondary"
-              style={{ opacity: !hasSvg || renderError ? 0.5 : 1, cursor: !hasSvg || renderError ? 'not-allowed' : 'pointer' }}
+              style={{ opacity: !canExport ? 0.5 : 1, cursor: !canExport ? 'not-allowed' : 'pointer' }}
               aria-label="Download diagram as PNG"
             >
               <Download size={14} aria-hidden="true" />
@@ -769,6 +899,7 @@ export default function DiagramEditor() {
         {/* Source Editor */}
         {!expandPreview && (
           <section
+            className="editor-card"
             aria-label="Mermaid source editor"
             style={{
               display: 'flex',
@@ -785,6 +916,7 @@ export default function DiagramEditor() {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '0.5rem',
+                flexWrap: 'wrap',
                 padding: '0.625rem 0.875rem',
                 background: 'var(--bg-muted)',
                 borderBottom: '1px solid var(--border)',
@@ -797,6 +929,7 @@ export default function DiagramEditor() {
                   fontFamily: 'var(--font-mono)',
                   color: 'var(--text-1)',
                   fontWeight: 600,
+                  minWidth: 0,
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
@@ -807,6 +940,7 @@ export default function DiagramEditor() {
               </span>
               {isDirty && (
                 <span
+                  title="Autosaved locally — differs from initial template or handoff"
                   style={{
                     fontSize: '0.6875rem',
                     fontWeight: 600,
@@ -817,7 +951,7 @@ export default function DiagramEditor() {
                     border: '1px solid var(--yellow-border)',
                   }}
                 >
-                  Unsaved
+                  Modified
                 </span>
               )}
               <span
@@ -831,13 +965,13 @@ export default function DiagramEditor() {
                   gap: '0.4rem',
                 }}
               >
-                {rendering && (
+                {isRenderingVisible && (
                   <>
                     <span className="spinner spinner-sm" aria-hidden="true" />
                     Rendering
                   </>
                 )}
-                {!rendering && `${lineCount} ln · ${code.length.toLocaleString()} ch`}
+                {!isRenderingVisible && `${lineCount} ln · ${code.length.toLocaleString()} ch`}
               </span>
             </div>
 
@@ -878,6 +1012,7 @@ export default function DiagramEditor() {
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '0.5rem',
+                flexWrap: 'wrap',
                 padding: '0.5rem 0.875rem',
                 background: 'var(--bg-muted)',
                 borderTop: '1px solid var(--border)',
@@ -920,7 +1055,7 @@ export default function DiagramEditor() {
               Preview
             </span>
 
-            {hasSvg && !renderError && (
+            {visibleHasSvg && !visibleRenderError && (
               <span
                 style={{
                   fontSize: '0.6875rem',
@@ -935,7 +1070,7 @@ export default function DiagramEditor() {
                 Ready
               </span>
             )}
-            {renderError && (
+            {visibleRenderError && (
               <span
                 style={{
                   fontSize: '0.6875rem',
@@ -959,21 +1094,29 @@ export default function DiagramEditor() {
               <button
                 type="button"
                 onClick={handleZoomOut}
-                disabled={!hasSvg || (!fitMode && zoom <= MIN_ZOOM)}
+                disabled={!visibleHasSvg || (!fitMode && zoom <= MIN_ZOOM)}
                 className="icon-btn"
                 title="Zoom out"
                 aria-label="Zoom out"
-                style={{ width: 28, height: 28, opacity: !hasSvg || (!fitMode && zoom <= MIN_ZOOM) ? 0.45 : 1 }}
+                style={{ width: 28, height: 28, opacity: !visibleHasSvg || (!fitMode && zoom <= MIN_ZOOM) ? 0.45 : 1 }}
               >
                 <ZoomOut size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={handleZoomReset}
-                disabled={!hasSvg}
+                disabled={!visibleHasSvg}
                 className="btn-ghost"
-                title="Reset zoom to 100%"
-                aria-label="Reset zoom to 100 percent"
+                title={
+                  fitMode
+                    ? 'Auto-fit active — click to zoom to 100%'
+                    : `Current zoom ${Math.round(zoom * 100)}% — click to reset to 100%`
+                }
+                aria-label={
+                  fitMode
+                    ? 'Zoom mode auto-fit. Reset zoom to 100 percent'
+                    : `Zoom level ${Math.round(zoom * 100)} percent. Reset zoom to 100 percent`
+                }
                 style={{
                   padding: '0.2rem 0.45rem',
                   fontSize: '0.7rem',
@@ -987,18 +1130,18 @@ export default function DiagramEditor() {
               <button
                 type="button"
                 onClick={handleZoomIn}
-                disabled={!hasSvg || (!fitMode && zoom >= MAX_ZOOM)}
+                disabled={!visibleHasSvg || (!fitMode && zoom >= MAX_ZOOM)}
                 className="icon-btn"
                 title="Zoom in"
                 aria-label="Zoom in"
-                style={{ width: 28, height: 28, opacity: !hasSvg || (!fitMode && zoom >= MAX_ZOOM) ? 0.45 : 1 }}
+                style={{ width: 28, height: 28, opacity: !visibleHasSvg || (!fitMode && zoom >= MAX_ZOOM) ? 0.45 : 1 }}
               >
                 <ZoomIn size={13} aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={handleZoomFit}
-                disabled={!hasSvg}
+                disabled={!visibleHasSvg}
                 className="icon-btn"
                 title="Fit diagram to viewport"
                 aria-label="Fit diagram to viewport"
@@ -1006,9 +1149,9 @@ export default function DiagramEditor() {
                 style={{
                   width: 28,
                   height: 28,
-                  borderColor: fitMode && hasSvg ? 'var(--accent-border)' : undefined,
-                  color: fitMode && hasSvg ? 'var(--accent)' : undefined,
-                  opacity: !hasSvg ? 0.45 : 1,
+                  borderColor: fitMode && visibleHasSvg ? 'var(--accent-border)' : undefined,
+                  color: fitMode && visibleHasSvg ? 'var(--accent)' : undefined,
+                  opacity: !visibleHasSvg ? 0.45 : 1,
                 }}
               >
                 <Maximize size={13} aria-hidden="true" />
@@ -1041,7 +1184,7 @@ export default function DiagramEditor() {
               backgroundSize: '20px 20px',
             }}
           >
-            {renderError ? (
+            {visibleRenderError ? (
               <div
                 role="alert"
                 style={{
@@ -1077,10 +1220,10 @@ export default function DiagramEditor() {
                     overflowY: 'auto',
                   }}
                 >
-                  {renderError}
+                  {visibleRenderError}
                 </pre>
               </div>
-            ) : !code.trim() ? (
+            ) : !hasCode ? (
               <div style={{ margin: 'auto', textAlign: 'center', color: 'var(--text-3)', maxWidth: 320 }}>
                 <PenSquare size={32} style={{ margin: '0 auto 0.75rem', opacity: 0.55 }} aria-hidden="true" />
                 <p style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-2)', marginBottom: '0.25rem' }}>
@@ -1090,7 +1233,7 @@ export default function DiagramEditor() {
                   Type Mermaid syntax on the left or choose a template above to render a diagram.
                 </p>
               </div>
-            ) : !hasSvg ? (
+            ) : !visibleHasSvg ? (
               <div style={{ margin: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '0.75rem', color: 'var(--text-3)' }}>
                 <span className="spinner" aria-hidden="true" />
                 <span style={{ fontSize: '0.8rem' }}>Rendering diagram...</span>
@@ -1102,22 +1245,25 @@ export default function DiagramEditor() {
               ref={svgHostRef}
               className="mermaid-container"
               style={{
-                display: hasSvg && !renderError && code.trim() ? 'block' : 'none',
+                display: visibleHasSvg && !visibleRenderError ? 'block' : 'none',
                 margin: 'auto',
                 flexShrink: 0,
+                width: fitMode ? '100%' : 'max-content',
                 maxWidth: fitMode ? '100%' : 'none',
+                overflow: 'visible',
                 padding: '0.5rem',
               }}
             />
           </div>
 
-          {hasSvg && !renderError && svgSize.width > 0 && (
+          {visibleHasSvg && !visibleRenderError && svgSize.width > 0 && (
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: '0.5rem',
+                flexWrap: 'wrap',
                 padding: '0.5rem 0.875rem',
                 background: 'var(--bg-muted)',
                 borderTop: '1px solid var(--border)',
@@ -1232,6 +1378,7 @@ export default function DiagramEditor() {
           role="presentation"
         >
           <div
+            ref={modalRef}
             className="modal"
             role="dialog"
             aria-modal="true"
@@ -1244,15 +1391,15 @@ export default function DiagramEditor() {
               id="discard-modal-title"
               style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-1)', marginBottom: '0.5rem' }}
             >
-              Discard unsaved edits?
+              Discard modified edits?
             </h2>
             <p
               id="discard-modal-desc"
-              style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.55, marginBottom: '1.25rem' }}
+              style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.55, marginBottom: '1.25rem', overflowWrap: 'anywhere' }}
             >
               You have local changes in the editor. Continuing will replace the current diagram ({pendingAction.label}).
             </p>
-            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', flexWrap: 'wrap' }}>
               <button
                 ref={cancelModalBtnRef}
                 type="button"

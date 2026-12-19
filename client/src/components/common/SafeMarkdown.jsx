@@ -110,6 +110,36 @@ function findClosingDelimiter(text, startIndex, delim, boundaryAware) {
   return -1;
 }
 
+function parseLinkDestination(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed) return { url: '', title: undefined };
+
+  if (trimmed.startsWith('<')) {
+    const closeAngle = trimmed.indexOf('>');
+    if (closeAngle !== -1) {
+      const url = trimmed.slice(1, closeAngle).trim();
+      const rest = trimmed.slice(closeAngle + 1).trim();
+      if (!rest) return { url, title: undefined };
+      const titleMatch = rest.match(/^(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)')$/);
+      if (titleMatch) {
+        const rawTitle = titleMatch[1] ?? titleMatch[2] ?? '';
+        return { url, title: rawTitle.replace(/\\(["'\\])/g, '$1') };
+      }
+      return { url: '', title: undefined };
+    }
+  }
+
+  const match = trimmed.match(/^(\S+)(?:\s+(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'))?$/);
+  if (match) {
+    const url = match[1];
+    const rawTitle = match[2] ?? match[3];
+    const title = rawTitle !== undefined ? rawTitle.replace(/\\(["'\\])/g, '$1') : undefined;
+    return { url, title };
+  }
+
+  return { url: '', title: undefined };
+}
+
 function parseLinkAt(text, startIndex) {
   if (text[startIndex] !== '[') return null;
   let depth = 0;
@@ -149,11 +179,11 @@ function parseLinkAt(text, startIndex) {
   if (closeParen === -1) return null;
 
   const label = text.slice(startIndex + 1, closeBracket);
-  const url = text.slice(closeBracket + 2, closeParen).trim();
-  return { label, url, endIndex: closeParen + 1 };
+  const { url, title } = parseLinkDestination(text.slice(closeBracket + 2, closeParen));
+  return { label, url, title, endIndex: closeParen + 1 };
 }
 
-function renderInline(text, keyPrefix = 'in') {
+function renderInline(text, keyPrefix = 'in', inLink = false) {
   if (!text) return null;
   const nodes = [];
   let buffer = '';
@@ -230,13 +260,14 @@ function renderInline(text, keyPrefix = 'in') {
       const link = parseLinkAt(text, i);
       if (link) {
         flushBuffer();
-        if (isSafeUrl(link.url)) {
+        if (!inLink && isSafeUrl(link.url)) {
           nodes.push(
             <a
               key={`${keyPrefix}-a-${tokenIdx}`}
               href={link.url}
               target="_blank"
               rel="noopener noreferrer"
+              title={link.title || undefined}
               style={{
                 color: 'var(--accent)',
                 textDecoration: 'underline',
@@ -244,13 +275,13 @@ function renderInline(text, keyPrefix = 'in') {
                 wordBreak: 'break-word',
               }}
             >
-              {renderInline(link.label, `${keyPrefix}-al-${tokenIdx}`)}
+              {renderInline(link.label, `${keyPrefix}-al-${tokenIdx}`, true)}
             </a>
           );
         } else {
           nodes.push(
             <Fragment key={`${keyPrefix}-pt-${tokenIdx}`}>
-              {renderInline(link.label, `${keyPrefix}-pl-${tokenIdx}`)}
+              {renderInline(link.label, `${keyPrefix}-pl-${tokenIdx}`, inLink)}
             </Fragment>
           );
         }
@@ -272,7 +303,7 @@ function renderInline(text, keyPrefix = 'in') {
           const inner = text.slice(i + 3, close);
           nodes.push(
             <strong key={`${keyPrefix}-bi-${tokenIdx}`} style={{ fontWeight: 700, color: 'var(--text-1)' }}>
-              <em>{renderInline(inner, `${keyPrefix}-bi-i-${tokenIdx}`)}</em>
+              <em>{renderInline(inner, `${keyPrefix}-bi-i-${tokenIdx}`, inLink)}</em>
             </strong>
           );
           tokenIdx += 1;
@@ -293,8 +324,8 @@ function renderInline(text, keyPrefix = 'in') {
           flushBuffer();
           const inner = text.slice(i + 2, close);
           nodes.push(
-            <strong key={`${keyPrefix}-b-${tokenIdx}`} style={{ fontWeight: 650, color: 'var(--text-1)' }}>
-              {renderInline(inner, `${keyPrefix}-b-i-${tokenIdx}`)}
+            <strong key={`${keyPrefix}-b-${tokenIdx}`} style={{ fontWeight: 600, color: 'var(--text-1)' }}>
+              {renderInline(inner, `${keyPrefix}-b-i-${tokenIdx}`, inLink)}
             </strong>
           );
           tokenIdx += 1;
@@ -316,7 +347,7 @@ function renderInline(text, keyPrefix = 'in') {
           const inner = text.slice(i + 1, close);
           nodes.push(
             <em key={`${keyPrefix}-em-${tokenIdx}`} style={{ fontStyle: 'italic' }}>
-              {renderInline(inner, `${keyPrefix}-em-i-${tokenIdx}`)}
+              {renderInline(inner, `${keyPrefix}-em-i-${tokenIdx}`, inLink)}
             </em>
           );
           tokenIdx += 1;
@@ -336,7 +367,7 @@ function renderInline(text, keyPrefix = 'in') {
           const inner = text.slice(i + 2, close);
           nodes.push(
             <del key={`${keyPrefix}-del-${tokenIdx}`} style={{ opacity: 0.75 }}>
-              {renderInline(inner, `${keyPrefix}-del-i-${tokenIdx}`)}
+              {renderInline(inner, `${keyPrefix}-del-i-${tokenIdx}`, inLink)}
             </del>
           );
           tokenIdx += 1;
@@ -425,6 +456,16 @@ function parseList(lines, startIndex, keyPrefix) {
   return { element, nextIndex: i };
 }
 
+function isTableStart(lines, index) {
+  if (index + 1 >= lines.length) return false;
+  const headerLine = lines[index];
+  const delimLine = lines[index + 1];
+  if (!headerLine || !headerLine.includes('|') || !isTableDelimiterLine(delimLine)) return false;
+  const headerCells = splitTableRow(headerLine);
+  const delimCells = splitTableRow(delimLine);
+  return headerCells.length > 0 && delimCells.length === headerCells.length;
+}
+
 function isBlockStart(lines, index) {
   const line = lines[index];
   if (!line || !line.trim()) return true;
@@ -433,16 +474,16 @@ function isBlockStart(lines, index) {
   if (HEADING_RE.test(line)) return true;
   if (BLOCKQUOTE_RE.test(line)) return true;
   if (UL_ITEM_RE.test(line) || OL_ITEM_RE.test(line)) return true;
-  if (index + 1 < lines.length && line.includes('|') && isTableDelimiterLine(lines[index + 1])) return true;
+  if (isTableStart(lines, index)) return true;
   return false;
 }
 
 const HEADING_STYLES = {
-  1: { fontFamily: 'var(--font-display)', fontSize: '1.6rem', fontWeight: 600, marginTop: '1.25rem', marginBottom: '0.5rem', lineHeight: 1.2 },
-  2: { fontFamily: 'var(--font-sans)', fontSize: '1.25rem', fontWeight: 700, marginTop: '1.2rem', marginBottom: '0.45rem', lineHeight: 1.3 },
+  1: { fontFamily: 'var(--font-display)', fontSize: '1.35rem', fontWeight: 600, marginTop: '1.25rem', marginBottom: '0.5rem', lineHeight: 1.25 },
+  2: { fontFamily: 'var(--font-sans)', fontSize: '1.2rem', fontWeight: 700, marginTop: '1.15rem', marginBottom: '0.45rem', lineHeight: 1.3 },
   3: { fontFamily: 'var(--font-sans)', fontSize: '1.05rem', fontWeight: 700, marginTop: '1rem', marginBottom: '0.35rem', lineHeight: 1.35 },
-  4: { fontFamily: 'var(--font-sans)', fontSize: '0.95rem', fontWeight: 650, marginTop: '0.9rem', marginBottom: '0.3rem', lineHeight: 1.4 },
-  5: { fontFamily: 'var(--font-sans)', fontSize: '0.875rem', fontWeight: 650, marginTop: '0.8rem', marginBottom: '0.25rem', lineHeight: 1.4 },
+  4: { fontFamily: 'var(--font-sans)', fontSize: '0.95rem', fontWeight: 600, marginTop: '0.9rem', marginBottom: '0.3rem', lineHeight: 1.4 },
+  5: { fontFamily: 'var(--font-sans)', fontSize: '0.875rem', fontWeight: 600, marginTop: '0.8rem', marginBottom: '0.25rem', lineHeight: 1.4 },
   6: { fontFamily: 'var(--font-mono)', fontSize: '0.78rem', fontWeight: 600, marginTop: '0.75rem', marginBottom: '0.25rem', letterSpacing: '0.04em', textTransform: 'uppercase', color: 'var(--text-3)' },
 };
 
@@ -502,11 +543,12 @@ function parseBlocks(lines, keyPrefix = 'blk') {
       continue;
     }
 
-    // Headings
+    // Headings (demoted one semantic level so pages keep a single primary <h1>)
     const headingMatch = HEADING_RE.exec(line);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const HeadingTag = `h${level}`;
+      const semanticLevel = Math.min(6, level + 1);
+      const HeadingTag = `h${semanticLevel}`;
       const text = headingMatch[2] || '';
       elements.push(
         <HeadingTag
@@ -550,7 +592,7 @@ function parseBlocks(lines, keyPrefix = 'blk') {
     }
 
     // Markdown table
-    if (i + 1 < lines.length && line.includes('|') && isTableDelimiterLine(lines[i + 1])) {
+    if (isTableStart(lines, i)) {
       const headerCells = splitTableRow(line);
       const delimCells = splitTableRow(lines[i + 1]);
       const alignments = headerCells.map((_, idx) => getColumnAlignment(delimCells[idx] || ''));

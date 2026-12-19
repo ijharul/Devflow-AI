@@ -23,13 +23,20 @@ import PageHeader from '../components/common/PageHeader';
 import ErrorMessage from '../components/common/ErrorMessage';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 
-const OWNER_SEGMENT = /^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,37}[A-Za-z0-9])?$/;
-const REPO_SEGMENT = /^[A-Za-z0-9._-]+$/;
+const OWNER_SEGMENT = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const REPO_SEGMENT = /^[A-Za-z0-9._-]{1,100}$/;
+const GITHUB_AUTHORITY_RE = /^https?:\/\/(?:www\.)?github\.com(?:[/?#]|$)/i;
 
 function normalizeGitHubRepoUrl(rawInput) {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) {
     return { valid: false, error: 'Enter a GitHub repository URL or owner/repo.' };
+  }
+  if (trimmed.includes('\\')) {
+    return {
+      valid: false,
+      error: 'Enter a valid GitHub URL such as https://github.com/owner/repo.',
+    };
   }
 
   let owner;
@@ -37,6 +44,14 @@ function normalizeGitHubRepoUrl(rawInput) {
 
   if (/^https?:\/\//i.test(trimmed) || /^(?:www\.)?github\.com\//i.test(trimmed)) {
     const withProtocol = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+    // Reject explicit userinfo or ports (including :443 which URL normalizes away)
+    if (!GITHUB_AUTHORITY_RE.test(withProtocol)) {
+      return {
+        valid: false,
+        error: 'Only standard github.com URLs without credentials or ports are supported.',
+      };
+    }
+
     let parsed;
     try {
       parsed = new URL(withProtocol);
@@ -44,6 +59,13 @@ function normalizeGitHubRepoUrl(rawInput) {
       return {
         valid: false,
         error: 'Enter a valid GitHub URL such as https://github.com/owner/repo.',
+      };
+    }
+
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return {
+        valid: false,
+        error: 'Only github.com repository URLs are supported.',
       };
     }
 
@@ -55,14 +77,23 @@ function normalizeGitHubRepoUrl(rawInput) {
       };
     }
 
-    const segments = parsed.pathname.split('/').filter(Boolean);
-    if (segments.length < 2) {
+    if (parsed.username || parsed.password || parsed.port) {
+      return {
+        valid: false,
+        error: 'Only standard github.com URLs without credentials or ports are supported.',
+      };
+    }
+
+    let pathname = parsed.pathname;
+    if (pathname.endsWith('/')) pathname = pathname.slice(0, -1);
+    const segments = pathname.replace(/^\//, '').split('/');
+    if (segments.length < 2 || !segments[0] || !segments[1]) {
       return {
         valid: false,
         error: 'Include both owner and repository name (https://github.com/owner/repo).',
       };
     }
-    if (segments.length > 2 && segments[2] !== 'tree') {
+    if (segments.length > 2) {
       return {
         valid: false,
         error: 'Link directly to the repository root (https://github.com/owner/repo).',
@@ -115,7 +146,12 @@ function normalizeRepoUrlKey(url) {
 }
 
 function isAbortError(err) {
-  return err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.message === 'canceled';
+  return (
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'AbortError' ||
+    err?.name === 'CanceledError' ||
+    err?.message === 'canceled'
+  );
 }
 
 function isGitHubDisconnectedError(err) {
@@ -148,6 +184,7 @@ export default function GitHubRepos() {
 
   const [userRepos, setUserRepos] = useState([]);
   const [userReposStatus, setUserReposStatus] = useState('loading'); // loading | loaded | disconnected | error
+  const [userRefreshing, setUserRefreshing] = useState(false);
   const [userReposError, setUserReposError] = useState('');
   const [userSearch, setUserSearch] = useState('');
 
@@ -163,6 +200,9 @@ export default function GitHubRepos() {
   const mountedRef = useRef(true);
   const importedAbortRef = useRef(null);
   const userAbortRef = useRef(null);
+  const importInFlightRef = useRef(new Set());
+  const deleteInFlightRef = useRef(false);
+  const modalRef = useRef(null);
   const cancelDeleteBtnRef = useRef(null);
 
   const githubAuthUrl = useMemo(() => buildApiUrl('/github/auth'), []);
@@ -207,7 +247,7 @@ export default function GitHubRepos() {
     }
   }, []);
 
-  const fetchGitHubUserRepos = useCallback(async ({ forceInvalidate = false, showSpinner = true } = {}) => {
+  const fetchGitHubUserRepos = useCallback(async ({ forceInvalidate = false, showSpinner = false } = {}) => {
     userAbortRef.current?.abort();
     const controller = new AbortController();
     userAbortRef.current = controller;
@@ -218,6 +258,7 @@ export default function GitHubRepos() {
     if (showSpinner) {
       setUserReposStatus('loading');
     }
+    setUserRefreshing(true);
     setUserReposError('');
 
     try {
@@ -235,14 +276,18 @@ export default function GitHubRepos() {
       setUserRepos(list);
       setUserReposStatus('loaded');
     } catch (err) {
-      if (isAbortError(err) || !mountedRef.current) return;
-      setUserRepos([]);
+      if (isAbortError(err) || controller.signal.aborted || !mountedRef.current) return;
       if (isGitHubDisconnectedError(err)) {
+        setUserRepos([]);
         setUserReposStatus('disconnected');
         setUserReposError('');
       } else {
         setUserReposStatus('error');
         setUserReposError(err?.message || 'Could not reach GitHub API.');
+      }
+    } finally {
+      if (mountedRef.current && userAbortRef.current === controller) {
+        setUserRefreshing(false);
       }
     }
   }, []);
@@ -260,7 +305,7 @@ export default function GitHubRepos() {
         setRepos(Array.isArray(data?.data) ? data.data : []);
       })
       .catch((err) => {
-        if (isAbortError(err) || !mountedRef.current) return;
+        if (isAbortError(err) || importedController.signal.aborted || !mountedRef.current) return;
         setImportedError(err?.message || 'Failed to load imported repositories.');
       })
       .finally(() => {
@@ -282,14 +327,19 @@ export default function GitHubRepos() {
         setUserReposStatus('loaded');
       })
       .catch((err) => {
-        if (isAbortError(err) || !mountedRef.current) return;
-        setUserRepos([]);
+        if (isAbortError(err) || userController.signal.aborted || !mountedRef.current) return;
         if (isGitHubDisconnectedError(err)) {
+          setUserRepos([]);
           setUserReposStatus('disconnected');
           setUserReposError('');
         } else {
           setUserReposStatus('error');
           setUserReposError(err?.message || 'Could not reach GitHub API.');
+        }
+      })
+      .finally(() => {
+        if (mountedRef.current && userAbortRef.current === userController) {
+          setUserRefreshing(false);
         }
       });
 
@@ -299,20 +349,55 @@ export default function GitHubRepos() {
     };
   }, []);
 
-  // Close delete modal on Escape and focus Cancel button on open
+  // Delete modal focus trap, Escape handling, and focus restoration
   useEffect(() => {
     if (!deleteTarget) return undefined;
+    const returnFocusEl =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
     cancelDeleteBtnRef.current?.focus();
 
     const onKeyDown = (e) => {
-      if (e.key === 'Escape' && !deleting) {
-        setDeleteTarget(null);
-        setDeleteError('');
+      if (e.key === 'Escape') {
+        if (!deleteInFlightRef.current) {
+          setDeleteTarget(null);
+          setDeleteError('');
+        }
+        return;
+      }
+
+      if (e.key !== 'Tab' || !modalRef.current) return;
+      const focusable = Array.from(
+        modalRef.current.querySelectorAll(
+          'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      );
+      if (focusable.length === 0) {
+        e.preventDefault();
+        modalRef.current.focus();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (e.shiftKey) {
+        if (active === first || !modalRef.current.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !modalRef.current.contains(active)) {
+        e.preventDefault();
+        first.focus();
       }
     };
+
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [deleteTarget, deleting]);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      if (mountedRef.current && returnFocusEl && returnFocusEl.isConnected) {
+        returnFocusEl.focus();
+      }
+    };
+  }, [deleteTarget]);
 
   const setKeyImporting = useCallback((key, active) => {
     setImportingKeys((prev) => {
@@ -335,7 +420,8 @@ export default function GitHubRepos() {
       return;
     }
 
-    if (importingKeys.has(rowKey)) return;
+    if (importInFlightRef.current.has(rowKey)) return;
+    importInFlightRef.current.add(rowKey);
 
     if (rowKey === 'manual') {
       setUrlError('');
@@ -349,23 +435,25 @@ export default function GitHubRepos() {
       });
       invalidateCache('/github/repos');
 
+      if (!mountedRef.current) return;
       const importedId = data?.data?.id || data?.data?._id;
       if (rowKey === 'manual') {
         setRepoUrl('');
       }
       toast.success(`Imported ${data?.data?.fullName || validation.fullName}`);
 
-      if (importedId && mountedRef.current) {
-        navigate(`/github/${importedId}`);
-      } else if (mountedRef.current) {
+      if (importedId) {
+        navigate(`/github/${encodeURIComponent(String(importedId))}`);
+      } else {
         fetchImported({ forceInvalidate: true });
       }
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (isAbortError(err) || !mountedRef.current) return;
       const message = err?.message || 'Failed to import repository.';
       setImportError(message);
       toast.error(message);
     } finally {
+      importInFlightRef.current.delete(rowKey);
       if (mountedRef.current) {
         setKeyImporting(rowKey, false);
       }
@@ -378,31 +466,34 @@ export default function GitHubRepos() {
   }, []);
 
   const closeDeleteModal = useCallback(() => {
-    if (deleting) return;
+    if (deleteInFlightRef.current) return;
     setDeleteTarget(null);
     setDeleteError('');
-  }, [deleting]);
+  }, []);
 
   const confirmDelete = async () => {
     const targetId = deleteTarget?._id || deleteTarget?.id;
-    if (!targetId || deleting) return;
+    if (!targetId || deleteInFlightRef.current) return;
 
+    deleteInFlightRef.current = true;
+    importedAbortRef.current?.abort();
     setDeleting(true);
     setDeleteError('');
 
     try {
-      await apiClient.delete(`/github/repos/${targetId}`);
+      await apiClient.delete(`/github/repos/${encodeURIComponent(String(targetId))}`);
       invalidateCache('/github/repos');
       if (!mountedRef.current) return;
       setRepos((prev) => prev.filter((item) => (item._id || item.id) !== targetId));
       toast.success(`Removed ${deleteTarget.fullName || 'repository'}`);
       setDeleteTarget(null);
     } catch (err) {
-      if (!mountedRef.current) return;
+      if (isAbortError(err) || !mountedRef.current) return;
       const message = err?.message || 'Failed to delete repository.';
       setDeleteError(message);
       toast.error(message);
     } finally {
+      deleteInFlightRef.current = false;
       if (mountedRef.current) {
         setDeleting(false);
       }
@@ -411,7 +502,6 @@ export default function GitHubRepos() {
 
   const importedLookup = useMemo(() => {
     const byFullName = new Map();
-    const byGithubId = new Map();
     const byUrl = new Map();
 
     repos.forEach((repo) => {
@@ -420,24 +510,18 @@ export default function GitHubRepos() {
       if (typeof repo.fullName === 'string' && repo.fullName.trim()) {
         byFullName.set(repo.fullName.trim().toLowerCase(), id);
       }
-      if (repo.githubId != null) {
-        byGithubId.set(String(repo.githubId), id);
-      }
       const urlKey = normalizeRepoUrlKey(repo.repoUrl);
       if (urlKey) {
         byUrl.set(urlKey, id);
       }
     });
 
-    return { byFullName, byGithubId, byUrl };
+    return { byFullName, byUrl };
   }, [repos]);
 
   const findImportedRepoId = useCallback(
     (gr) => {
       if (!gr) return null;
-      if (gr.id != null && importedLookup.byGithubId.has(String(gr.id))) {
-        return importedLookup.byGithubId.get(String(gr.id));
-      }
       if (typeof gr.full_name === 'string') {
         const match = importedLookup.byFullName.get(gr.full_name.trim().toLowerCase());
         if (match) return match;
@@ -480,6 +564,12 @@ export default function GitHubRepos() {
   }, [userRepos, userSearch]);
 
   const manualImporting = importingKeys.has('manual');
+  const isUserLoading = userReposStatus === 'loading' || userRefreshing;
+  const isRefreshing = fetching || isUserLoading;
+  const solidSpinnerStyle = {
+    borderColor: 'color-mix(in srgb, currentColor 30%, transparent)',
+    borderTopColor: 'currentColor',
+  };
 
   return (
     <div style={{ maxWidth: 1200, margin: '0 auto' }}>
@@ -495,28 +585,43 @@ export default function GitHubRepos() {
               type="button"
               onClick={() => {
                 fetchImported({ forceInvalidate: true });
-                fetchGitHubUserRepos({ forceInvalidate: true });
+                fetchGitHubUserRepos({ forceInvalidate: true, showSpinner: false });
               }}
               className="btn-secondary"
-              disabled={fetching && userReposStatus === 'loading'}
+              disabled={isRefreshing}
               style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}
             >
-              <RefreshCw size={13} />
+              <RefreshCw
+                size={13}
+                aria-hidden="true"
+                style={isRefreshing ? { animation: 'spin 0.7s linear infinite' } : undefined}
+              />
               Refresh
             </button>
-            <a
-              href={githubAuthUrl}
-              className="btn-secondary"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.4rem',
-                textDecoration: 'none',
-              }}
-            >
-              <GitBranch size={13} />
-              Connect GitHub
-            </a>
+            {userReposStatus === 'loaded' ? (
+              <span
+                className="badge badge-green"
+                style={{ padding: '0.42rem 0.75rem', fontSize: '0.75rem' }}
+              >
+                <Check size={12} aria-hidden="true" />
+                GitHub Connected
+              </span>
+            ) : userReposStatus !== 'loading' ? (
+              <a
+                href={githubAuthUrl}
+                className="btn-secondary"
+                title="Links or signs in to your account via GitHub OAuth"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.4rem',
+                  textDecoration: 'none',
+                }}
+              >
+                <GitBranch size={13} aria-hidden="true" />
+                Connect via GitHub
+              </a>
+            ) : null}
           </div>
         }
       />
@@ -620,7 +725,7 @@ export default function GitHubRepos() {
                         padding: 4,
                       }}
                     >
-                      <X size={13} />
+                      <X size={13} aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -639,12 +744,16 @@ export default function GitHubRepos() {
                 >
                   {manualImporting ? (
                     <>
-                      <span className="spinner spinner-sm" aria-hidden="true" />
+                      <span
+                        className="spinner spinner-sm"
+                        style={solidSpinnerStyle}
+                        aria-hidden="true"
+                      />
                       Importing…
                     </>
                   ) : (
                     <>
-                      <Plus size={14} />
+                      <Plus size={14} aria-hidden="true" />
                       Import Repo
                     </>
                   )}
@@ -676,7 +785,7 @@ export default function GitHubRepos() {
                     marginTop: '0.5rem',
                   }}
                 >
-                  Supports public repositories, or connect GitHub for private repos.
+                  Supports public repositories, or sign in via GitHub to import private repos.
                 </p>
               )}
             </form>
@@ -776,7 +885,7 @@ export default function GitHubRepos() {
                         padding: 3,
                       }}
                     >
-                      <X size={12} />
+                      <X size={12} aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -831,7 +940,7 @@ export default function GitHubRepos() {
                     color: 'var(--text-3)',
                   }}
                 >
-                  <GitBranch size={20} />
+                  <GitBranch size={20} aria-hidden="true" />
                 </div>
                 <p style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-1)' }}>
                   No repositories imported yet
@@ -904,8 +1013,8 @@ export default function GitHubRepos() {
             </h2>
             <button
               type="button"
-              onClick={() => fetchGitHubUserRepos({ forceInvalidate: true })}
-              disabled={userReposStatus === 'loading'}
+              onClick={() => fetchGitHubUserRepos({ forceInvalidate: true, showSpinner: false })}
+              disabled={isUserLoading}
               className="btn-ghost"
               style={{
                 padding: '0.25rem 0.5rem',
@@ -915,12 +1024,16 @@ export default function GitHubRepos() {
                 gap: '0.3rem',
               }}
             >
-              <RefreshCw size={12} />
+              <RefreshCw
+                size={12}
+                aria-hidden="true"
+                style={isUserLoading ? { animation: 'spin 0.7s linear infinite' } : undefined}
+              />
               Refresh
             </button>
           </div>
 
-          {userReposStatus === 'loaded' && userRepos.length > 0 && (
+          {userRepos.length > 0 && (userReposStatus === 'loaded' || userReposStatus === 'error') && (
             <div style={{ position: 'relative' }}>
               <Search
                 size={13}
@@ -967,14 +1080,22 @@ export default function GitHubRepos() {
                     padding: 3,
                   }}
                 >
-                  <X size={12} />
+                  <X size={12} aria-hidden="true" />
                 </button>
               )}
             </div>
           )}
 
+          {userReposStatus === 'error' && userReposError && (
+            <ErrorMessage
+              message={userReposError}
+              onRetry={() => fetchGitHubUserRepos({ forceInvalidate: true, showSpinner: false })}
+              onDismiss={userRepos.length > 0 ? () => setUserReposError('') : undefined}
+            />
+          )}
+
           <div style={{ maxHeight: 520, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-            {userReposStatus === 'loading' ? (
+            {userReposStatus === 'loading' && userRepos.length === 0 ? (
               <div style={{ padding: '2rem 0.5rem', textAlign: 'center', color: 'var(--text-3)', fontSize: '0.8rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem' }}>
                 <span className="spinner spinner-sm" aria-hidden="true" />
                 Loading from GitHub…
@@ -1003,17 +1124,18 @@ export default function GitHubRepos() {
                     color: 'var(--text-2)',
                   }}
                 >
-                  <GitBranch size={16} />
+                  <GitBranch size={16} aria-hidden="true" />
                 </div>
                 <p style={{ fontSize: '0.825rem', fontWeight: 600, color: 'var(--text-1)' }}>
                   Not connected to GitHub
                 </p>
                 <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginTop: '0.3rem', lineHeight: 1.5 }}>
-                  Connect your account to browse and import your public or private repositories in one click.
+                  Sign in via GitHub OAuth to link your account and browse your public or private repositories.
                 </p>
                 <a
                   href={githubAuthUrl}
                   className="btn-primary"
+                  title="Links or signs in to your account via GitHub OAuth"
                   style={{
                     marginTop: '0.875rem',
                     display: 'inline-flex',
@@ -1024,15 +1146,24 @@ export default function GitHubRepos() {
                     padding: '0.5rem 0.9rem',
                   }}
                 >
-                  <ExternalLink size={12} />
-                  Connect GitHub
+                  <ExternalLink size={12} aria-hidden="true" />
+                  Connect via GitHub
                 </a>
               </div>
-            ) : userReposStatus === 'error' ? (
-              <ErrorMessage
-                message={userReposError}
-                onRetry={() => fetchGitHubUserRepos({ forceInvalidate: true })}
-              />
+            ) : userReposStatus === 'error' && userRepos.length === 0 ? (
+              userReposError ? null : (
+                <div style={{ padding: '1.25rem 0.5rem', textAlign: 'center', color: 'var(--text-3)', fontSize: '0.78rem' }}>
+                  <p>Could not load repositories from GitHub.</p>
+                  <button
+                    type="button"
+                    onClick={() => fetchGitHubUserRepos({ forceInvalidate: true, showSpinner: false })}
+                    className="btn-ghost"
+                    style={{ marginTop: '0.35rem', fontSize: '0.75rem' }}
+                  >
+                    Retry
+                  </button>
+                </div>
+              )
             ) : userRepos.length === 0 ? (
               <p style={{ padding: '1.5rem 0.5rem', textAlign: 'center', color: 'var(--text-3)', fontSize: '0.8rem' }}>
                 No repositories found in your GitHub account.
@@ -1116,7 +1247,7 @@ export default function GitHubRepos() {
                             fontWeight: 600,
                             color: 'var(--green)',
                             background: 'var(--green-soft)',
-                            border: '1px solid color-mix(in srgb, var(--green) 28%, transparent)',
+                            border: '1px solid var(--green-border)',
                             borderRadius: 99,
                             padding: '2px 7px',
                           }}
@@ -1125,7 +1256,7 @@ export default function GitHubRepos() {
                           Imported
                         </span>
                         <Link
-                          to={`/github/${existingId}`}
+                          to={`/github/${encodeURIComponent(String(existingId))}`}
                           style={{
                             fontSize: '0.7rem',
                             fontWeight: 600,
@@ -1159,7 +1290,11 @@ export default function GitHubRepos() {
                       >
                         {isRowImporting ? (
                           <>
-                            <span className="spinner spinner-sm" aria-hidden="true" />
+                            <span
+                              className="spinner spinner-sm"
+                              style={solidSpinnerStyle}
+                              aria-hidden="true"
+                            />
                             Importing…
                           </>
                         ) : (
@@ -1184,11 +1319,13 @@ export default function GitHubRepos() {
           }}
         >
           <div
+            ref={modalRef}
             className="modal"
             role="dialog"
             aria-modal="true"
             aria-labelledby="delete-repo-title"
             aria-describedby="delete-repo-desc"
+            tabIndex={-1}
             style={{ width: '100%', maxWidth: 440, padding: '1.5rem' }}
           >
             <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
@@ -1198,7 +1335,7 @@ export default function GitHubRepos() {
                   height: 36,
                   borderRadius: 9,
                   background: 'var(--red-soft)',
-                  border: '1px solid color-mix(in srgb, var(--red) 28%, transparent)',
+                  border: '1px solid var(--red-border)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -1230,7 +1367,7 @@ export default function GitHubRepos() {
 
             {deleteError && (
               <div style={{ marginTop: '1rem' }}>
-                <ErrorMessage message={deleteError} />
+                <ErrorMessage message={deleteError} onDismiss={() => setDeleteError('')} />
               </div>
             )}
 
@@ -1248,30 +1385,25 @@ export default function GitHubRepos() {
                 type="button"
                 onClick={confirmDelete}
                 disabled={deleting}
+                className="btn-danger"
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '0.4rem',
-                  padding: '0.5rem 1rem',
-                  borderRadius: 8,
-                  border: '1px solid var(--red)',
                   background: 'var(--red)',
-                  color: '#ffffff',
-                  fontSize: '0.8125rem',
-                  fontWeight: 600,
-                  fontFamily: 'inherit',
-                  cursor: deleting ? 'not-allowed' : 'pointer',
-                  opacity: deleting ? 0.7 : 1,
+                  borderColor: 'var(--red)',
+                  color: 'var(--danger-text)',
                 }}
               >
                 {deleting ? (
                   <>
-                    <span className="spinner spinner-sm" aria-hidden="true" />
+                    <span
+                      className="spinner spinner-sm"
+                      style={solidSpinnerStyle}
+                      aria-hidden="true"
+                    />
                     Deleting…
                   </>
                 ) : (
                   <>
-                    <Trash2 size={13} />
+                    <Trash2 size={13} aria-hidden="true" />
                     Delete
                   </>
                 )}
@@ -1286,6 +1418,7 @@ export default function GitHubRepos() {
 
 function RepoCard({ repo, onDelete }) {
   const id = repo?._id || repo?.id;
+  const encodedId = encodeURIComponent(String(id ?? ''));
   const starCount = Number(repo?.stars) || 0;
   const hasDesign = Boolean(repo?.systemDesign);
   const hasDevOps = Boolean(repo?.devopsPipeline);
@@ -1302,14 +1435,15 @@ function RepoCard({ repo, onDelete }) {
     >
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', paddingRight: '0.875rem' }}>
         <Link
-          to={`/github/${id}`}
+          to={`/github/${encodedId}`}
           style={{
             flex: 1,
             minWidth: 0,
             textDecoration: 'none',
             display: 'flex',
             alignItems: 'center',
-            gap: '0.875rem',
+            flexWrap: 'wrap',
+            gap: '0.625rem 0.875rem',
             padding: '1rem 0.5rem 1rem 1.125rem',
           }}
         >
@@ -1330,8 +1464,8 @@ function RepoCard({ repo, onDelete }) {
             <GitBranch size={16} aria-hidden="true" />
           </div>
 
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', minWidth: 0 }}>
               <span
                 style={{
                   fontSize: '0.9rem',
@@ -1341,6 +1475,8 @@ function RepoCard({ repo, onDelete }) {
                   overflow: 'hidden',
                   textOverflow: 'ellipsis',
                   whiteSpace: 'nowrap',
+                  minWidth: 0,
+                  maxWidth: '100%',
                 }}
               >
                 {repo?.fullName || repo?.name}
@@ -1403,7 +1539,7 @@ function RepoCard({ repo, onDelete }) {
                   fontSize: '0.65rem',
                   fontWeight: 600,
                   background: 'var(--green-soft)',
-                  border: '1px solid color-mix(in srgb, var(--green) 26%, transparent)',
+                  border: '1px solid var(--green-border)',
                   color: 'var(--green)',
                   padding: '2px 8px',
                   borderRadius: 99,
@@ -1422,7 +1558,7 @@ function RepoCard({ repo, onDelete }) {
                   fontSize: '0.65rem',
                   fontWeight: 600,
                   background: 'var(--blue-soft)',
-                  border: '1px solid color-mix(in srgb, var(--blue) 26%, transparent)',
+                  border: '1px solid var(--blue-border)',
                   color: 'var(--blue)',
                   padding: '2px 8px',
                   borderRadius: 99,
@@ -1449,7 +1585,7 @@ function RepoCard({ repo, onDelete }) {
             flexShrink: 0,
           }}
         >
-          <Trash2 size={14} />
+          <Trash2 size={14} aria-hidden="true" />
         </button>
       </div>
 
@@ -1472,7 +1608,7 @@ function RepoCard({ repo, onDelete }) {
         ].map(({ tab, icon: Icon, label }) => (
           <Link
             key={tab}
-            to={`/github/${id}?tab=${tab}`}
+            to={`/github/${encodedId}?tab=${tab}`}
             className="chip"
             style={{
               textDecoration: 'none',

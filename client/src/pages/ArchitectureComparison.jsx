@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useState, useCallback, useMemo, useRef, useEffect } from 'react';
 import {
   GitCompare,
   RotateCcw,
@@ -18,6 +18,8 @@ import ErrorMessage from '../components/common/ErrorMessage';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import { useToast } from '../context/ToastContext';
 import { sanitizeFilename, downloadTextFile } from '../utils/download';
+import { toDisplayText, toStringList } from '../utils/displayText';
+import { useMediaQuery } from '../utils/useMediaQuery';
 
 const MAX_ARCH_LEN = 2000;
 const MAX_CONTEXT_LEN = 1000;
@@ -62,38 +64,10 @@ const ARCH_A_STYLE = {
 };
 
 const ARCH_B_STYLE = {
-  color: 'var(--blue)',
-  soft: 'var(--blue-soft)',
-  border: 'var(--blue-border)',
+  color: 'var(--teal)',
+  soft: 'var(--teal-soft)',
+  border: 'var(--teal-border)',
 };
-
-function useMediaQuery(query) {
-  const subscribe = useCallback(
-    (onStoreChange) => {
-      if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-        return () => {};
-      }
-      const mql = window.matchMedia(query);
-      if (typeof mql.addEventListener === 'function') {
-        mql.addEventListener('change', onStoreChange);
-        return () => mql.removeEventListener('change', onStoreChange);
-      }
-      mql.addListener(onStoreChange);
-      return () => mql.removeListener(onStoreChange);
-    },
-    [query]
-  );
-
-  const getSnapshot = useCallback(
-    () =>
-      typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-        ? window.matchMedia(query).matches
-        : false,
-    [query]
-  );
-
-  return useSyncExternalStore(subscribe, getSnapshot, () => false);
-}
 
 function normalizeScore(raw) {
   const num = Number(raw);
@@ -101,9 +75,59 @@ function normalizeScore(raw) {
   return Math.min(10, Math.max(0, Math.round(num * 10) / 10));
 }
 
+function sumScores(dimensions, key) {
+  return Math.round(dimensions.reduce((sum, d) => sum + normalizeScore(d?.[key]), 0) * 10) / 10;
+}
+
 function formatScore(val) {
   const safe = Number.isFinite(val) ? val : 0;
   return Number.isInteger(safe) ? String(safe) : safe.toFixed(1);
+}
+
+function normalizeDimWinner(raw, nameA, nameB) {
+  const val = toDisplayText(raw).trim();
+  if (!val) return 'Tie';
+  const lower = val.toLowerCase();
+  if (lower === 'a' || lower === 'architecture a' || (nameA && lower === nameA.toLowerCase())) return 'A';
+  if (lower === 'b' || lower === 'architecture b' || (nameB && lower === nameB.toLowerCase())) return 'B';
+  if (lower === 'tie' || lower === 'draw' || lower === 'equal' || lower === 'even') return 'Tie';
+  return 'Tie';
+}
+
+function normalizeOverallWinner(raw, nameA, nameB) {
+  const val = toDisplayText(raw).trim();
+  if (!val) return 'Context-Dependent';
+  const lower = val.toLowerCase();
+  if (lower === 'a' || lower === 'architecture a' || (nameA && lower === nameA.toLowerCase())) return 'A';
+  if (lower === 'b' || lower === 'architecture b' || (nameB && lower === nameB.toLowerCase())) return 'B';
+  if (lower === 'tie' || lower === 'draw') return 'Tie';
+  if (lower === 'context-dependent' || lower === 'context dependent' || lower === 'depends') {
+    return 'Context-Dependent';
+  }
+  return val;
+}
+
+function escapeMdCell(value) {
+  return toDisplayText(value)
+    .replace(/\r\n?/g, '\n')
+    .replace(/\|/g, '\\|')
+    .replace(/\n+/g, '<br />')
+    .trim();
+}
+
+function getCodeFence(content) {
+  const matches = content.match(/`+/g);
+  const maxRun = matches ? Math.max(...matches.map((m) => m.length)) : 0;
+  return '`'.repeat(Math.max(3, maxRun + 1));
+}
+
+function isAbortError(err, controller) {
+  return (
+    Boolean(controller?.signal?.aborted) ||
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'CanceledError' ||
+    err?.name === 'AbortError'
+  );
 }
 
 function getWinnerTone(winner) {
@@ -180,44 +204,54 @@ function ScoreBar({ score, color, flipped = false, label }) {
   );
 }
 
-function buildComparisonMarkdown(result, archAInput, archBInput, contextInput) {
+function buildComparisonMarkdown(result, snapshot) {
   if (!result) return '';
-  const nameA = result.architectureA?.name?.trim() || 'Architecture A';
-  const nameB = result.architectureB?.name?.trim() || 'Architecture B';
-  const dimensions = Array.isArray(result.dimensions) ? result.dimensions : [];
-  const totalA = dimensions.reduce((sum, d) => sum + normalizeScore(d?.scoreA), 0);
-  const totalB = dimensions.reduce((sum, d) => sum + normalizeScore(d?.scoreB), 0);
+  const archAInput = toDisplayText(snapshot?.archA).trim();
+  const archBInput = toDisplayText(snapshot?.archB).trim();
+  const contextInput = toDisplayText(snapshot?.context).trim();
+
+  const nameA = toDisplayText(result?.architectureA?.name).trim() || 'Architecture A';
+  const nameB = toDisplayText(result?.architectureB?.name).trim() || 'Architecture B';
+  const summaryA = toDisplayText(result?.architectureA?.summary).trim();
+  const summaryB = toDisplayText(result?.architectureB?.summary).trim();
+  const bestForA = toDisplayText(result?.architectureA?.bestFor).trim();
+  const bestForB = toDisplayText(result?.architectureB?.bestFor).trim();
+  const verdict = toDisplayText(result?.verdict).trim();
+  const migrationPath = toDisplayText(result?.migrationPath).trim();
+  const mermaidDiagram = toDisplayText(result?.mermaidDiagram).trim();
+  const useCasesA = toStringList(result?.useCasesA);
+  const useCasesB = toStringList(result?.useCasesB);
+  const dimensions = Array.isArray(result?.dimensions) ? result.dimensions : [];
+  const totalA = sumScores(dimensions, 'scoreA');
+  const totalB = sumScores(dimensions, 'scoreB');
   const maxTotal = dimensions.length * 10;
 
+  const overallWinner = normalizeOverallWinner(result?.overallWinner, nameA, nameB);
   const winnerText =
-    result.overallWinner === 'A'
-      ? nameA
-      : result.overallWinner === 'B'
-        ? nameB
-        : result.overallWinner || 'Context-Dependent';
+    overallWinner === 'A' ? nameA : overallWinner === 'B' ? nameB : overallWinner;
 
   const lines = [
     `# Architecture Comparison: ${nameA} vs ${nameB}`,
     '',
   ];
 
-  if (contextInput?.trim()) {
-    lines.push(`**Context:** ${contextInput.trim()}`, '');
+  if (contextInput) {
+    lines.push(`**Context:** ${contextInput}`, '');
   }
 
   lines.push(
     '## Overview',
     '',
     `### A: ${nameA}`,
-    result.architectureA?.summary || archAInput,
-    result.architectureA?.bestFor ? `- **Best for:** ${result.architectureA.bestFor}` : '',
+    summaryA || archAInput,
+    bestForA ? `- **Best for:** ${bestForA}` : '',
     '',
     `### B: ${nameB}`,
-    result.architectureB?.summary || archBInput,
-    result.architectureB?.bestFor ? `- **Best for:** ${result.architectureB.bestFor}` : '',
+    summaryB || archBInput,
+    bestForB ? `- **Best for:** ${bestForB}` : '',
     '',
     `## Verdict: ${winnerText}`,
-    result.verdict || '',
+    verdict,
     ''
   );
 
@@ -225,13 +259,16 @@ function buildComparisonMarkdown(result, archAInput, archBInput, contextInput) {
     lines.push(
       '## Dimension Scores',
       '',
-      `| Dimension | ${nameA} | ${nameB} | Winner | Insight |`,
+      `| Dimension | ${escapeMdCell(nameA)} | ${escapeMdCell(nameB)} | Winner | Insight |`,
       '| --- | ---: | ---: | --- | --- |'
     );
-    dimensions.forEach((d) => {
-      const winnerLabel = d?.winner === 'A' ? nameA : d?.winner === 'B' ? nameB : d?.winner || 'Tie';
+    dimensions.forEach((d, idx) => {
+      const winner = normalizeDimWinner(d?.winner, nameA, nameB);
+      const winnerLabel = winner === 'A' ? nameA : winner === 'B' ? nameB : 'Tie';
+      const category = toDisplayText(d?.category).trim() || `Dimension ${idx + 1}`;
+      const insight = escapeMdCell(d?.insight);
       lines.push(
-        `| ${d?.category || 'Dimension'} | ${formatScore(normalizeScore(d?.scoreA))}/10 | ${formatScore(normalizeScore(d?.scoreB))}/10 | ${winnerLabel} | ${(d?.insight || '').replace(/\|/g, '\\|')} |`
+        `| ${escapeMdCell(category)} | ${formatScore(normalizeScore(d?.scoreA))}/10 | ${formatScore(normalizeScore(d?.scoreB))}/10 | ${escapeMdCell(winnerLabel)} | ${insight} |`
       );
     });
     lines.push(
@@ -240,17 +277,18 @@ function buildComparisonMarkdown(result, archAInput, archBInput, contextInput) {
     );
   }
 
-  if (Array.isArray(result.useCasesA) && result.useCasesA.length > 0) {
-    lines.push(`## Ideal Use Cases for ${nameA}`, '', ...result.useCasesA.map((u) => `- ${u}`), '');
+  if (useCasesA.length > 0) {
+    lines.push(`## Ideal Use Cases for ${nameA}`, '', ...useCasesA.map((u) => `- ${u}`), '');
   }
-  if (Array.isArray(result.useCasesB) && result.useCasesB.length > 0) {
-    lines.push(`## Ideal Use Cases for ${nameB}`, '', ...result.useCasesB.map((u) => `- ${u}`), '');
+  if (useCasesB.length > 0) {
+    lines.push(`## Ideal Use Cases for ${nameB}`, '', ...useCasesB.map((u) => `- ${u}`), '');
   }
-  if (result.migrationPath) {
-    lines.push(`## Migration Path (${nameA} -> ${nameB})`, '', result.migrationPath, '');
+  if (migrationPath) {
+    lines.push(`## Migration Path (${nameA} -> ${nameB})`, '', migrationPath, '');
   }
-  if (result.mermaidDiagram) {
-    lines.push('## Diagram', '', '```mermaid', result.mermaidDiagram.trim(), '```', '');
+  if (mermaidDiagram) {
+    const fence = getCodeFence(mermaidDiagram);
+    lines.push('## Diagram', '', `${fence}mermaid`, mermaidDiagram, fence, '');
   }
 
   return lines.filter((line, idx, arr) => !(line === '' && arr[idx - 1] === '')).join('\n').trim() + '\n';
@@ -264,32 +302,79 @@ export default function ArchitectureComparison() {
   const [archB, setArchB] = useState('');
   const [context, setContext] = useState('');
   const [result, setResult] = useState(null);
+  const [resultSnapshot, setResultSnapshot] = useState(null);
   const [inputsOpen, setInputsOpen] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  const abortRef = useRef(null);
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  const cancelActiveRequest = useCallback(() => {
+    requestIdRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightRef.current = false;
+  }, []);
 
   const canSubmit = !loading && Boolean(archA.trim()) && Boolean(archB.trim());
   const hasAnyContent = Boolean(archA || archB || context || result || error);
 
   const compare = async () => {
-    if (!archA.trim() || !archB.trim() || loading) return;
+    if (!archA.trim() || !archB.trim() || inFlightRef.current) return;
+    cancelActiveRequest();
+    const controller = new AbortController();
+    const reqId = requestIdRef.current;
+    abortRef.current = controller;
+    inFlightRef.current = true;
+
+    const snapshot = {
+      archA: archA.trim(),
+      archB: archB.trim(),
+      context: context.trim(),
+    };
+
     setLoading(true);
     setError('');
     try {
-      const { data } = await apiClient.post('/compare/compare', {
-        archA: archA.trim(),
-        archB: archB.trim(),
-        context: context.trim(),
+      const { data } = await apiClient.post('/compare/compare', snapshot, {
+        signal: controller.signal,
       });
-      if (!data?.data) {
+      if (!mountedRef.current || reqId !== requestIdRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (!data?.data || typeof data.data !== 'object') {
         throw new Error('Server returned an empty comparison result.');
       }
       setResult(data.data);
+      setResultSnapshot(snapshot);
       setInputsOpen(false);
     } catch (err) {
+      if (!mountedRef.current || reqId !== requestIdRef.current || isAbortError(err, controller)) {
+        return;
+      }
       setError(err?.response?.data?.message || err?.message || 'Comparison failed. Please try again.');
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+        if (mountedRef.current) {
+          setLoading(false);
+        }
+      }
     }
   };
 
@@ -301,8 +386,12 @@ export default function ArchitectureComparison() {
   };
 
   const loadPreset = (preset) => {
+    cancelActiveRequest();
+    setLoading(false);
     setArchA(preset.a);
     setArchB(preset.b);
+    setResult(null);
+    setResultSnapshot(null);
     setError('');
     setInputsOpen(true);
   };
@@ -314,49 +403,50 @@ export default function ArchitectureComparison() {
   };
 
   const reset = () => {
+    cancelActiveRequest();
+    setLoading(false);
     setArchA('');
     setArchB('');
     setContext('');
     setResult(null);
+    setResultSnapshot(null);
     setError('');
     setInputsOpen(true);
   };
 
-  const nameA = result?.architectureA?.name?.trim() || 'Architecture A';
-  const nameB = result?.architectureB?.name?.trim() || 'Architecture B';
+  const nameA = toDisplayText(result?.architectureA?.name).trim() || 'Architecture A';
+  const nameB = toDisplayText(result?.architectureB?.name).trim() || 'Architecture B';
+  const summaryA = toDisplayText(result?.architectureA?.summary).trim();
+  const summaryB = toDisplayText(result?.architectureB?.summary).trim();
+  const bestForA = toDisplayText(result?.architectureA?.bestFor).trim();
+  const bestForB = toDisplayText(result?.architectureB?.bestFor).trim();
+  const verdictText = toDisplayText(result?.verdict).trim();
+  const migrationPath = toDisplayText(result?.migrationPath).trim();
+  const mermaidDiagram = toDisplayText(result?.mermaidDiagram).trim();
+
   const dimensions = useMemo(
     () => (Array.isArray(result?.dimensions) ? result.dimensions : []),
     [result]
   );
-  const useCasesA = Array.isArray(result?.useCasesA) ? result.useCasesA : [];
-  const useCasesB = Array.isArray(result?.useCasesB) ? result.useCasesB : [];
+  const useCasesA = useMemo(() => toStringList(result?.useCasesA), [result]);
+  const useCasesB = useMemo(() => toStringList(result?.useCasesB), [result]);
 
-  const totalA = useMemo(
-    () => Math.round(dimensions.reduce((sum, d) => sum + normalizeScore(d?.scoreA), 0) * 10) / 10,
-    [dimensions]
-  );
-  const totalB = useMemo(
-    () => Math.round(dimensions.reduce((sum, d) => sum + normalizeScore(d?.scoreB), 0) * 10) / 10,
-    [dimensions]
-  );
+  const totalA = useMemo(() => sumScores(dimensions, 'scoreA'), [dimensions]);
+  const totalB = useMemo(() => sumScores(dimensions, 'scoreB'), [dimensions]);
   const maxTotal = dimensions.length * 10;
 
-  const overallWinner = result?.overallWinner || 'Context-Dependent';
+  const overallWinner = normalizeOverallWinner(result?.overallWinner, nameA, nameB);
   const winnerTone = getWinnerTone(overallWinner);
   const winnerLabel =
     overallWinner === 'A'
       ? nameA
       : overallWinner === 'B'
         ? nameB
-        : overallWinner === 'Tie'
-          ? 'Tie'
-          : overallWinner === 'Context-Dependent'
-            ? 'Context-Dependent'
-            : String(overallWinner);
+        : overallWinner;
 
   const markdownReport = useMemo(
-    () => buildComparisonMarkdown(result, archA, archB, context),
-    [result, archA, archB, context]
+    () => buildComparisonMarkdown(result, resultSnapshot),
+    [result, resultSnapshot]
   );
 
   const handleExportMarkdown = () => {
@@ -373,7 +463,7 @@ export default function ArchitectureComparison() {
   };
 
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
+    <div className="page">
       <PageHeader
         eyebrow="Architecture"
         icon={GitCompare}
@@ -426,12 +516,12 @@ export default function ArchitectureComparison() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
       {/* Collapsible Inputs Panel */}
-      {inputsOpen ? (
-        <section
-          id="comparison-inputs-panel"
-          aria-label="Comparison inputs"
-          style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
-        >
+      <div id="comparison-inputs-panel" hidden={!inputsOpen}>
+        {inputsOpen && (
+          <section
+            aria-label="Comparison inputs"
+            style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
+          >
           {/* Presets */}
           <div className="section">
             <p
@@ -475,6 +565,7 @@ export default function ArchitectureComparison() {
           >
             {/* Architecture A */}
             <div
+              className="editor-card"
               style={{
                 display: 'flex',
                 flexDirection: 'column',
@@ -489,6 +580,7 @@ export default function ArchitectureComparison() {
                   display: 'flex',
                   alignItems: 'center',
                   gap: '0.5rem',
+                  flexWrap: 'wrap',
                   padding: '0.625rem 0.875rem',
                   background: ARCH_A_STYLE.soft,
                   borderBottom: `1px solid ${ARCH_A_STYLE.border}`,
@@ -501,7 +593,7 @@ export default function ArchitectureComparison() {
                     height: 22,
                     borderRadius: 6,
                     background: ARCH_A_STYLE.color,
-                    color: '#fff',
+                    color: 'var(--accent-text)',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -535,12 +627,16 @@ export default function ArchitectureComparison() {
                 maxLength={MAX_ARCH_LEN}
                 rows={5}
                 placeholder="Describe option A — e.g. Monolithic Node.js app with PostgreSQL on a single VPS..."
-                className="input"
                 style={{
                   flex: 1,
+                  width: '100%',
                   border: 'none',
+                  outline: 'none',
                   borderRadius: 0,
                   background: 'var(--bg-surface)',
+                  color: 'var(--text-1)',
+                  fontSize: '0.875rem',
+                  fontFamily: 'var(--font-sans)',
                   padding: '0.875rem 1rem',
                   resize: 'vertical',
                   lineHeight: 1.6,
@@ -572,6 +668,7 @@ export default function ArchitectureComparison() {
 
             {/* Architecture B */}
             <div
+              className="editor-card"
               style={{
                 display: 'flex',
                 flexDirection: 'column',
@@ -586,6 +683,7 @@ export default function ArchitectureComparison() {
                   display: 'flex',
                   alignItems: 'center',
                   gap: '0.5rem',
+                  flexWrap: 'wrap',
                   padding: '0.625rem 0.875rem',
                   background: ARCH_B_STYLE.soft,
                   borderBottom: `1px solid ${ARCH_B_STYLE.border}`,
@@ -598,7 +696,7 @@ export default function ArchitectureComparison() {
                     height: 22,
                     borderRadius: 6,
                     background: ARCH_B_STYLE.color,
-                    color: '#fff',
+                    color: 'var(--accent-text)',
                     display: 'inline-flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -632,12 +730,16 @@ export default function ArchitectureComparison() {
                 maxLength={MAX_ARCH_LEN}
                 rows={5}
                 placeholder="Describe option B — e.g. Microservices with Docker, separate databases, message queue..."
-                className="input"
                 style={{
                   flex: 1,
+                  width: '100%',
                   border: 'none',
+                  outline: 'none',
                   borderRadius: 0,
                   background: 'var(--bg-surface)',
+                  color: 'var(--text-1)',
+                  fontSize: '0.875rem',
+                  fontFamily: 'var(--font-sans)',
                   padding: '0.875rem 1rem',
                   resize: 'vertical',
                   lineHeight: 1.6,
@@ -648,7 +750,7 @@ export default function ArchitectureComparison() {
 
           {/* Context */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
               <label
                 htmlFor="arch-context-input"
                 style={{ fontSize: '0.6875rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em' }}
@@ -694,7 +796,11 @@ export default function ArchitectureComparison() {
               className="btn-primary"
               style={{ flex: 1, minWidth: 220, padding: '0.8rem 1.25rem' }}
             >
-              <GitCompare size={15} aria-hidden="true" />
+              {loading ? (
+                <span className="spinner spinner-sm" aria-hidden="true" />
+              ) : (
+                <GitCompare size={15} aria-hidden="true" />
+              )}
               {loading ? 'Analyzing architectures...' : result ? 'Re-compare Architectures' : 'Compare Architectures'}
             </button>
             {result && (
@@ -713,10 +819,14 @@ export default function ArchitectureComparison() {
             Tip: press Ctrl+Enter (or Cmd+Enter) in any input to run the comparison.
           </p>
         </section>
-      ) : (
+        )}
+      </div>
+
+      {!inputsOpen && (
         /* Collapsed Summary Bar */
         <div
-          id="comparison-inputs-panel"
+          role="region"
+          aria-label="Comparison summary"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -728,7 +838,7 @@ export default function ArchitectureComparison() {
             padding: '0.75rem 1rem',
           }}
         >
-          <div style={{ flex: 1, minWidth: 220, fontSize: '0.82rem', color: 'var(--text-2)' }}>
+          <div style={{ flex: 1, minWidth: 220, fontSize: '0.82rem', color: 'var(--text-2)', overflowWrap: 'anywhere' }}>
             <strong style={{ color: ARCH_A_STYLE.color }}>{nameA}</strong>
             <span style={{ margin: '0 0.5rem', color: 'var(--text-4)' }}>vs</span>
             <strong style={{ color: ARCH_B_STYLE.color }}>{nameB}</strong>
@@ -783,9 +893,10 @@ export default function ArchitectureComparison() {
                   border: `1px solid ${ARCH_A_STYLE.border}`,
                   borderRadius: 10,
                   padding: '1rem',
+                  minWidth: 0,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
                   <span
                     aria-hidden="true"
                     style={{
@@ -793,7 +904,7 @@ export default function ArchitectureComparison() {
                       height: 22,
                       borderRadius: 6,
                       background: ARCH_A_STYLE.color,
-                      color: '#fff',
+                      color: 'var(--accent-text)',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -804,21 +915,21 @@ export default function ArchitectureComparison() {
                   >
                     A
                   </span>
-                  <h2 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-1)', flex: 1 }}>
+                  <h2 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-1)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                     {nameA}
                   </h2>
                   {overallWinner === 'A' && (
                     <Trophy size={15} style={{ color: 'var(--yellow)', flexShrink: 0 }} aria-label="Recommended winner" />
                   )}
                 </div>
-                {result.architectureA?.summary && (
-                  <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.55 }}>
-                    {result.architectureA.summary}
+                {summaryA && (
+                  <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.55, overflowWrap: 'anywhere' }}>
+                    {summaryA}
                   </p>
                 )}
-                {result.architectureA?.bestFor && (
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginTop: '0.5rem' }}>
-                    Best for: <span style={{ color: 'var(--text-1)', fontWeight: 500 }}>{result.architectureA.bestFor}</span>
+                {bestForA && (
+                  <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginTop: '0.5rem', overflowWrap: 'anywhere' }}>
+                    Best for: <span style={{ color: 'var(--text-1)', fontWeight: 500 }}>{bestForA}</span>
                   </p>
                 )}
               </div>
@@ -848,9 +959,10 @@ export default function ArchitectureComparison() {
                   border: `1px solid ${ARCH_B_STYLE.border}`,
                   borderRadius: 10,
                   padding: '1rem',
+                  minWidth: 0,
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.5rem', flexWrap: 'wrap' }}>
                   <span
                     aria-hidden="true"
                     style={{
@@ -858,7 +970,7 @@ export default function ArchitectureComparison() {
                       height: 22,
                       borderRadius: 6,
                       background: ARCH_B_STYLE.color,
-                      color: '#fff',
+                      color: 'var(--accent-text)',
                       display: 'inline-flex',
                       alignItems: 'center',
                       justifyContent: 'center',
@@ -869,21 +981,21 @@ export default function ArchitectureComparison() {
                   >
                     B
                   </span>
-                  <h2 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-1)', flex: 1 }}>
+                  <h2 style={{ fontSize: '0.95rem', fontWeight: 700, color: 'var(--text-1)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                     {nameB}
                   </h2>
                   {overallWinner === 'B' && (
                     <Trophy size={15} style={{ color: 'var(--yellow)', flexShrink: 0 }} aria-label="Recommended winner" />
                   )}
                 </div>
-                {result.architectureB?.summary && (
-                  <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.55 }}>
-                    {result.architectureB.summary}
+                {summaryB && (
+                  <p style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.55, overflowWrap: 'anywhere' }}>
+                    {summaryB}
                   </p>
                 )}
-                {result.architectureB?.bestFor && (
-                  <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginTop: '0.5rem' }}>
-                    Best for: <span style={{ color: 'var(--text-1)', fontWeight: 500 }}>{result.architectureB.bestFor}</span>
+                {bestForB && (
+                  <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', marginTop: '0.5rem', overflowWrap: 'anywhere' }}>
+                    Best for: <span style={{ color: 'var(--text-1)', fontWeight: 500 }}>{bestForB}</span>
                   </p>
                 )}
               </div>
@@ -912,15 +1024,16 @@ export default function ArchitectureComparison() {
                     fontWeight: 700,
                     textTransform: 'uppercase',
                     letterSpacing: '0.05em',
+                    overflowWrap: 'anywhere',
                   }}
                 >
-                  <Trophy size={12} aria-hidden="true" />
+                  <Trophy size={12} aria-hidden="true" style={{ flexShrink: 0 }} />
                   Verdict: {winnerLabel}
                 </span>
               </div>
-              {result.verdict && (
-                <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.65 }}>
-                  {result.verdict}
+              {verdictText && (
+                <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.65, overflowWrap: 'anywhere' }}>
+                  {verdictText}
                 </p>
               )}
             </div>
@@ -990,25 +1103,28 @@ export default function ArchitectureComparison() {
 
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                 {dimensions.map((dim, idx) => {
-                  const winner = dim?.winner === 'A' || dim?.winner === 'B' ? dim.winner : 'Tie';
+                  const category = toDisplayText(dim?.category).trim() || `Dimension ${idx + 1}`;
+                  const insight = toDisplayText(dim?.insight).trim();
+                  const winner = normalizeDimWinner(dim?.winner, nameA, nameB);
                   const badgeTone = getWinnerTone(winner);
                   const winnerTitle = winner === 'A' ? `${nameA} wins` : winner === 'B' ? `${nameB} wins` : 'Tie';
 
                   return (
                     <div
-                      key={`${dim?.category || 'dim'}-${idx}`}
+                      key={`${category}-${idx}`}
                       style={{
                         background: 'var(--bg-surface)',
                         border: '1px solid var(--border)',
                         borderRadius: 10,
                         padding: '0.875rem 1rem',
+                        minWidth: 0,
                       }}
                     >
                       {isCompact ? (
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', flexWrap: 'wrap' }}>
-                            <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)' }}>
-                              {dim?.category || `Dimension ${idx + 1}`}
+                            <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', overflowWrap: 'anywhere' }}>
+                              {category}
                             </span>
                             <span
                               title={winnerTitle}
@@ -1025,18 +1141,18 @@ export default function ArchitectureComparison() {
                               {winner === 'Tie' ? 'Tie' : `${winner} wins`}
                             </span>
                           </div>
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: '0.4rem' }}>
+                          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: '0.4rem' }}>
                             <div>
-                              <span style={{ fontSize: '0.72rem', fontWeight: 600, color: ARCH_A_STYLE.color, display: 'block', marginBottom: 2 }}>
+                              <span style={{ fontSize: '0.72rem', fontWeight: 600, color: ARCH_A_STYLE.color, display: 'block', marginBottom: 2, overflowWrap: 'anywhere' }}>
                                 {nameA}
                               </span>
-                              <ScoreBar score={dim?.scoreA} color={ARCH_A_STYLE.color} label={`${nameA} score for ${dim?.category}`} />
+                              <ScoreBar score={dim?.scoreA} color={ARCH_A_STYLE.color} label={`${nameA} score for ${category}`} />
                             </div>
                             <div>
-                              <span style={{ fontSize: '0.72rem', fontWeight: 600, color: ARCH_B_STYLE.color, display: 'block', marginBottom: 2 }}>
+                              <span style={{ fontSize: '0.72rem', fontWeight: 600, color: ARCH_B_STYLE.color, display: 'block', marginBottom: 2, overflowWrap: 'anywhere' }}>
                                 {nameB}
                               </span>
-                              <ScoreBar score={dim?.scoreB} color={ARCH_B_STYLE.color} label={`${nameB} score for ${dim?.category}`} />
+                              <ScoreBar score={dim?.scoreB} color={ARCH_B_STYLE.color} label={`${nameB} score for ${category}`} />
                             </div>
                           </div>
                         </div>
@@ -1047,17 +1163,17 @@ export default function ArchitectureComparison() {
                             gridTemplateColumns: 'minmax(160px, 1.1fr) minmax(130px, 185px) 84px minmax(130px, 185px)',
                             gap: '0.75rem',
                             alignItems: 'center',
-                            marginBottom: dim?.insight ? '0.45rem' : 0,
+                            marginBottom: insight ? '0.45rem' : 0,
                           }}
                         >
-                          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-1)' }}>
-                            {dim?.category || `Dimension ${idx + 1}`}
+                          <span style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-1)', minWidth: 0, overflowWrap: 'anywhere' }}>
+                            {category}
                           </span>
                           <ScoreBar
                             score={dim?.scoreA}
                             color={ARCH_A_STYLE.color}
                             flipped={true}
-                            label={`${nameA} score for ${dim?.category}`}
+                            label={`${nameA} score for ${category}`}
                           />
                           <div style={{ textAlign: 'center' }}>
                             <span
@@ -1080,13 +1196,13 @@ export default function ArchitectureComparison() {
                           <ScoreBar
                             score={dim?.scoreB}
                             color={ARCH_B_STYLE.color}
-                            label={`${nameB} score for ${dim?.category}`}
+                            label={`${nameB} score for ${category}`}
                           />
                         </div>
                       )}
-                      {dim?.insight && (
-                        <p style={{ fontSize: '0.78rem', color: 'var(--text-2)', lineHeight: 1.55, marginTop: isCompact ? '0.5rem' : 0 }}>
-                          {dim.insight}
+                      {insight && (
+                        <p style={{ fontSize: '0.78rem', color: 'var(--text-2)', lineHeight: 1.55, marginTop: isCompact ? '0.5rem' : 0, overflowWrap: 'anywhere' }}>
+                          {insight}
                         </p>
                       )}
                     </div>
@@ -1102,7 +1218,7 @@ export default function ArchitectureComparison() {
               className="responsive-grid"
               style={{
                 display: 'grid',
-                gridTemplateColumns: isCompact ? '1fr' : '1fr 1fr',
+                gridTemplateColumns: isCompact ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)',
                 gap: '0.875rem',
               }}
             >
@@ -1120,9 +1236,10 @@ export default function ArchitectureComparison() {
                       borderRadius: 12,
                       padding: '1.125rem 1.25rem',
                       textAlign: 'center',
+                      minWidth: 0,
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', justifyContent: 'center', marginBottom: '0.625rem' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', justifyContent: 'center', flexWrap: 'wrap', marginBottom: '0.625rem' }}>
                       <span
                         aria-hidden="true"
                         style={{
@@ -1130,17 +1247,18 @@ export default function ArchitectureComparison() {
                           height: 22,
                           borderRadius: 6,
                           background: style.color,
-                          color: '#fff',
+                          color: 'var(--accent-text)',
                           display: 'inline-flex',
                           alignItems: 'center',
                           justifyContent: 'center',
                           fontSize: '0.68rem',
                           fontWeight: 700,
+                          flexShrink: 0,
                         }}
                       >
                         {badge}
                       </span>
-                      <span style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-1)' }}>{name}</span>
+                      <span style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-1)', overflowWrap: 'anywhere' }}>{name}</span>
                     </div>
                     <div style={{ fontSize: '2rem', fontWeight: 800, fontFamily: 'var(--font-mono)', color: style.color, lineHeight: 1.1 }}>
                       {formatScore(total)}
@@ -1183,23 +1301,24 @@ export default function ArchitectureComparison() {
               className="responsive-grid"
               style={{
                 display: 'grid',
-                gridTemplateColumns: isCompact ? '1fr' : '1fr 1fr',
+                gridTemplateColumns: isCompact ? 'minmax(0, 1fr)' : 'minmax(0, 1fr) minmax(0, 1fr)',
                 gap: '0.875rem',
               }}
             >
               {[
-                { list: useCasesA, name: nameA, style: ARCH_A_STYLE },
-                { list: useCasesB, name: nameB, style: ARCH_B_STYLE },
+                { list: useCasesA, name: nameA, style: ARCH_A_STYLE, badge: 'A' },
+                { list: useCasesB, name: nameB, style: ARCH_B_STYLE, badge: 'B' },
               ].map(
-                ({ list, name, style }) =>
+                ({ list, name, style, badge }) =>
                   list.length > 0 && (
                     <section
-                      key={name}
+                      key={badge}
                       style={{
                         background: 'var(--bg-surface)',
                         border: `1px solid ${style.border}`,
                         borderRadius: 12,
                         padding: '1.125rem 1.25rem',
+                        minWidth: 0,
                       }}
                     >
                       <p
@@ -1210,15 +1329,16 @@ export default function ArchitectureComparison() {
                           textTransform: 'uppercase',
                           letterSpacing: '0.08em',
                           marginBottom: '0.75rem',
+                          overflowWrap: 'anywhere',
                         }}
                       >
                         Ideal Use Cases for {name}
                       </p>
                       <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', listStyle: 'none' }}>
                         {list.map((useCase, idx) => (
-                          <li key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                          <li key={idx} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start', minWidth: 0 }}>
                             <CheckCircle size={14} style={{ color: style.color, flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
-                            <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.55 }}>{useCase}</span>
+                            <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.55, overflowWrap: 'anywhere' }}>{useCase}</span>
                           </li>
                         ))}
                       </ul>
@@ -1229,7 +1349,7 @@ export default function ArchitectureComparison() {
           )}
 
           {/* Migration Path */}
-          {result.migrationPath && (
+          {migrationPath && (
             <section className="section">
               <p
                 style={{
@@ -1239,21 +1359,22 @@ export default function ArchitectureComparison() {
                   textTransform: 'uppercase',
                   letterSpacing: '0.08em',
                   marginBottom: '0.625rem',
+                  overflowWrap: 'anywhere',
                 }}
               >
                 Migration Path ({nameA} → {nameB})
               </p>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.7, whiteSpace: 'pre-line' }}>
-                {result.migrationPath}
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.7, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>
+                {migrationPath}
               </p>
             </section>
           )}
 
           {/* Architecture Diagram */}
-          {result.mermaidDiagram && (
+          {mermaidDiagram && (
             <section className="section">
               <MermaidDiagram
-                source={result.mermaidDiagram}
+                source={mermaidDiagram}
                 title={`${nameA} vs ${nameB}`}
                 showEditorLink={true}
               />

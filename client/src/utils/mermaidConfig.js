@@ -84,12 +84,27 @@ const DARK_VARS = {
   fontSize: '14px',
 };
 
+let renderQueue = Promise.resolve();
+let renderSequence = 0;
+
+function cleanupMermaidArtifacts(safeId) {
+  if (typeof document === 'undefined') return;
+  for (const elId of [safeId, `d${safeId}`]) {
+    const stray = document.getElementById(elId);
+    if (stray && stray.parentElement === document.body) {
+      stray.remove();
+    }
+  }
+}
+
 export function getMermaidConfig(theme = 'light') {
   const isDark = theme === 'dark';
   return {
     startOnLoad: false,
     securityLevel: 'strict',
     suppressErrorRendering: true,
+    htmlLabels: false,
+    flowchart: { htmlLabels: false },
     theme: 'base',
     fontFamily: FONT_FAMILY,
     themeVariables: isDark ? { ...DARK_VARS } : { ...LIGHT_VARS },
@@ -114,29 +129,29 @@ export function sanitizeMermaidSource(src) {
   return normalized;
 }
 
-export async function renderSafeMermaid(id, source, theme = 'light') {
+export function renderSafeMermaid(id, source, theme = 'light') {
   const cleaned = sanitizeMermaidSource(source);
   if (!cleaned) {
-    throw new Error('Diagram source is empty.');
+    return Promise.reject(new Error('Diagram source is empty.'));
   }
 
-  const { default: mermaid } = await import('mermaid');
-  mermaid.initialize(getMermaidConfig(theme));
+  const run = async () => {
+    const { default: mermaid } = await import('mermaid');
+    mermaid.initialize(getMermaidConfig(theme));
 
-  const safeId = `df-mermaid-${String(id || 'diagram').replace(/[^a-zA-Z0-9_-]/g, '-')}`;
+    const baseId = String(id || 'diagram').replace(/[^a-zA-Z0-9_-]/g, '-');
+    renderSequence += 1;
+    const safeId = `df-mermaid-${baseId}-${renderSequence}`;
 
-  try {
-    const result = await mermaid.render(safeId, cleaned);
-    return { svg: result.svg, bindFunctions: result.bindFunctions };
-  } catch (err) {
-    if (typeof document !== 'undefined') {
-      for (const elId of [safeId, `d${safeId}`]) {
-        const stray = document.getElementById(elId);
-        if (stray && stray.parentElement === document.body) {
-          stray.remove();
-        }
-      }
+    try {
+      const result = await mermaid.render(safeId, cleaned);
+      return { svg: result.svg, bindFunctions: result.bindFunctions };
+    } finally {
+      cleanupMermaidArtifacts(safeId);
     }
-    throw err;
-  }
+  };
+
+  const next = renderQueue.then(run, run);
+  renderQueue = next.catch(() => {});
+  return next;
 }

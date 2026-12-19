@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useState, useEffect, useRef } from 'react';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import apiClient from '../api/apiClient';
@@ -90,14 +90,66 @@ const pwToggleStyle = {
   cursor: 'pointer',
 };
 
-function ForgotPasswordModal({ onClose }) {
+const FOCUSABLE_SELECTOR =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+function ForgotPasswordModal({ onClose, returnFocusRef }) {
   const [email, setEmail] = useState('');
   const [status, setStatus] = useState('idle'); // idle | loading | sent | error
   const [errMsg, setErrMsg] = useState('');
+  const modalRef = useRef(null);
+  const emailInputRef = useRef(null);
+  const loadingRef = useRef(false);
+  const isLoading = status === 'loading';
+
+  useEffect(() => {
+    loadingRef.current = isLoading;
+  }, [isLoading]);
+
+  useEffect(() => {
+    const returnEl = returnFocusRef?.current;
+    const previousActive = typeof document !== 'undefined' ? document.activeElement : null;
+    emailInputRef.current?.focus();
+
+    return () => {
+      const target = returnEl || previousActive;
+      if (target && typeof target.focus === 'function' && document.contains(target)) {
+        target.focus();
+      }
+    };
+  }, [returnFocusRef]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        if (!loadingRef.current) onClose();
+        return;
+      }
+
+      if (e.key === 'Tab') {
+        const container = modalRef.current;
+        if (!container) return;
+        const focusables = Array.from(container.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+          (el) => el.offsetParent !== null || el === document.activeElement
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+
+        if (e.shiftKey) {
+          if (active === first || !container.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (active === last || !container.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
@@ -105,6 +157,7 @@ function ForgotPasswordModal({ onClose }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isLoading) return;
     const cleaned = email.trim().toLowerCase();
     if (!EMAIL_RE.test(cleaned)) {
       setErrMsg('Enter a valid email address.');
@@ -123,39 +176,29 @@ function ForgotPasswordModal({ onClose }) {
 
   return (
     <div
+      className="modal-backdrop"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 9999,
-        background: 'rgba(20, 20, 19, 0.5)',
-        backdropFilter: 'blur(4px)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '1rem',
+        if (e.target === e.currentTarget && !isLoading) onClose();
       }}
     >
       <div
+        ref={modalRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="forgot-password-title"
-        className="card"
+        className="modal"
         style={{
-          background: 'var(--bg-surface)',
-          border: '1px solid var(--border)',
-          borderRadius: 'var(--radius-xl)',
-          padding: '1.75rem',
-          width: '100%',
+          padding: 'clamp(1.25rem, 4vw, 1.75rem)',
           maxWidth: 420,
           position: 'relative',
         }}
       >
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (!isLoading) onClose();
+          }}
+          disabled={isLoading}
           aria-label="Close modal"
           className="btn-ghost"
           style={{
@@ -205,6 +248,7 @@ function ForgotPasswordModal({ onClose }) {
                 fontWeight: 500,
                 color: 'var(--text-1)',
                 marginBottom: '0.5rem',
+                paddingRight: '2rem',
               }}
             >
               Check your inbox.
@@ -244,6 +288,7 @@ function ForgotPasswordModal({ onClose }) {
                 fontWeight: 500,
                 color: 'var(--text-1)',
                 marginBottom: '0.4rem',
+                paddingRight: '2rem',
               }}
             >
               Reset your password.
@@ -253,7 +298,7 @@ function ForgotPasswordModal({ onClose }) {
             </p>
 
             {errMsg && (
-              <div role="alert" style={errorBannerStyle}>
+              <div id="forgot-email-error" role="alert" style={errorBannerStyle}>
                 <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
                 <span>{errMsg}</span>
               </div>
@@ -266,6 +311,7 @@ function ForgotPasswordModal({ onClose }) {
               <div style={{ position: 'relative' }}>
                 <Mail size={15} style={inputIconStyle} aria-hidden="true" />
                 <input
+                  ref={emailInputRef}
                   id="forgot-email"
                   type="email"
                   value={email}
@@ -275,9 +321,9 @@ function ForgotPasswordModal({ onClose }) {
                   }}
                   placeholder="you@company.com"
                   autoComplete="email"
-                  autoFocus
                   className="input"
                   aria-invalid={Boolean(errMsg)}
+                  aria-describedby={errMsg ? 'forgot-email-error' : undefined}
                   style={{
                     width: '100%',
                     paddingLeft: '2.35rem',
@@ -287,13 +333,13 @@ function ForgotPasswordModal({ onClose }) {
               </div>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', flexWrap: 'wrap' }}>
               <button
                 type="submit"
-                disabled={status === 'loading'}
+                disabled={isLoading}
                 className="btn-primary"
                 style={{
-                  flex: 1,
+                  flex: '1 1 160px',
                   display: 'inline-flex',
                   alignItems: 'center',
                   justifyContent: 'center',
@@ -302,7 +348,7 @@ function ForgotPasswordModal({ onClose }) {
                   fontSize: '0.875rem',
                 }}
               >
-                {status === 'loading' ? (
+                {isLoading ? (
                   <>
                     <Loader2 size={15} className="animate-spin" aria-hidden="true" />
                     <span>Sending link…</span>
@@ -316,7 +362,10 @@ function ForgotPasswordModal({ onClose }) {
               </button>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => {
+                  if (!isLoading) onClose();
+                }}
+                disabled={isLoading}
                 className="btn-secondary"
                 style={{ padding: '0.65rem 0.95rem', fontSize: '0.875rem' }}
               >
@@ -336,15 +385,25 @@ export default function Login() {
   const [showPw, setShowPw] = useState(false);
   const [serverErr, setServerErr] = useState('');
   const [showForgot, setShowForgot] = useState(false);
+  const forgotTriggerRef = useRef(null);
 
   const { login, loading } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const location = useLocation();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const rawOAuthError = searchParams.get('error');
   const safeOAuthError = rawOAuthError ? getSafeAuthError(rawOAuthError) : '';
   const topErr = serverErr || safeOAuthError;
+
+  const clearOAuthErrorParam = () => {
+    if (searchParams.has('error')) {
+      const next = new URLSearchParams(searchParams);
+      next.delete('error');
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const validate = () => {
     const next = {};
@@ -355,6 +414,8 @@ export default function Login() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
+    clearOAuthErrorParam();
     const nextErrors = validate();
     if (Object.keys(nextErrors).length) {
       setErrors(nextErrors);
@@ -364,8 +425,13 @@ export default function Login() {
     setServerErr('');
     const result = await login(form.email.trim().toLowerCase(), form.password);
     if (result?.success) {
+      const fromPath = location.state?.from?.pathname;
+      const redirectTo =
+        typeof fromPath === 'string' && fromPath.startsWith('/') && !fromPath.startsWith('//')
+          ? fromPath
+          : '/';
       toast.success('Signed in.');
-      navigate('/');
+      navigate(redirectTo, { replace: true });
     } else {
       setServerErr(result?.message || 'Unable to sign in. Please try again.');
     }
@@ -376,11 +442,17 @@ export default function Login() {
     setForm((prev) => ({ ...prev, [key]: value }));
     if (errors[key]) setErrors((prev) => ({ ...prev, [key]: '' }));
     if (serverErr) setServerErr('');
+    clearOAuthErrorParam();
   };
 
   return (
     <>
-      {showForgot && <ForgotPasswordModal onClose={() => setShowForgot(false)} />}
+      {showForgot && (
+        <ForgotPasswordModal
+          onClose={() => setShowForgot(false)}
+          returnFocusRef={forgotTriggerRef}
+        />
+      )}
 
       <AuthShell
         mode="login"
@@ -509,6 +581,7 @@ export default function Login() {
                 Password
               </label>
               <button
+                ref={forgotTriggerRef}
                 type="button"
                 onClick={() => setShowForgot(true)}
                 style={{

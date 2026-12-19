@@ -122,6 +122,14 @@ const ROUTE_ITEMS = [
 ];
 
 const GROUP_ORDER = ['Workspace', 'Architecture', 'Engineering', 'Repository', 'Actions'];
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(',');
 
 function CommandPaletteDialog({ onClose }) {
   const navigate = useNavigate();
@@ -130,8 +138,10 @@ function CommandPaletteDialog({ onClose }) {
 
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
+  const panelRef = useRef(null);
   const inputRef = useRef(null);
   const itemRefs = useRef([]);
+  const previousFocusRef = useRef(null);
 
   const allItems = useMemo(() => {
     const routeActions = ROUTE_ITEMS.map((item) => ({
@@ -203,7 +213,14 @@ function CommandPaletteDialog({ onClose }) {
   const activeItem = safeActiveIndex >= 0 ? filteredItems[safeActiveIndex] : null;
 
   useEffect(() => {
+    previousFocusRef.current = typeof document !== 'undefined' ? document.activeElement : null;
     inputRef.current?.focus();
+    return () => {
+      const prev = previousFocusRef.current;
+      if (prev && typeof prev.focus === 'function' && prev.isConnected !== false) {
+        prev.focus();
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -211,6 +228,31 @@ function CommandPaletteDialog({ onClose }) {
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose?.();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const panel = panelRef.current;
+        if (!panel) return;
+        const focusables = Array.from(panel.querySelectorAll(FOCUSABLE_SELECTOR)).filter(
+          (el) => !el.hasAttribute('disabled') && el.getAttribute('aria-hidden') !== 'true'
+        );
+        if (focusables.length === 0) {
+          event.preventDefault();
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        if (!panel.contains(active)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first).focus();
+        } else if (event.shiftKey && active === first) {
+          event.preventDefault();
+          last.focus();
+        } else if (!event.shiftKey && active === last) {
+          event.preventDefault();
+          first.focus();
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -247,38 +289,22 @@ function CommandPaletteDialog({ onClose }) {
   return (
     <div
       className="cmd-palette-backdrop"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Command palette"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose?.();
         }
       }}
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 1000,
-        background: 'rgba(20, 18, 16, 0.45)',
-        display: 'flex',
-        alignItems: 'flex-start',
-        justifyContent: 'center',
-        padding: '12vh 1rem 1.5rem',
-      }}
     >
       <div
-        className="cmd-palette-panel"
+        ref={panelRef}
+        className="cmd-palette"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Command palette"
         style={{
-          width: '100%',
-          maxWidth: 560,
-          background: 'var(--bg-surface)',
-          border: '1px solid var(--border-hi)',
-          borderRadius: 'var(--radius-lg)',
-          boxShadow: 'var(--shadow-lg)',
-          overflow: 'hidden',
           display: 'flex',
           flexDirection: 'column',
-          maxHeight: '72vh',
+          maxHeight: '72dvh',
         }}
       >
         {/* Search header */}
@@ -288,9 +314,8 @@ function CommandPaletteDialog({ onClose }) {
             display: 'flex',
             alignItems: 'center',
             gap: '0.625rem',
-            padding: '0.85rem 1rem',
+            padding: '0 0.95rem',
             borderBottom: '1px solid var(--border)',
-            background: 'var(--bg-surface)',
           }}
         >
           <Search
@@ -318,31 +343,17 @@ function CommandPaletteDialog({ onClose }) {
             className="cmd-palette-input"
             style={{
               flex: 1,
-              border: 'none',
-              outline: 'none',
-              background: 'transparent',
-              color: 'var(--text-1)',
-              fontFamily: 'var(--font-sans)',
-              fontSize: '0.92rem',
-              lineHeight: 1.4,
+              minWidth: 0,
+              borderBottom: 'none',
+              padding: '0.9rem 0',
             }}
           />
           <button
             type="button"
+            className="cmd-palette-kbd"
             onClick={() => onClose?.()}
             aria-label="Close command palette"
-            style={{
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.65rem',
-              fontWeight: 500,
-              color: 'var(--text-3)',
-              background: 'var(--bg-muted)',
-              border: '1px solid var(--border)',
-              borderRadius: 'var(--radius-xs)',
-              padding: '3px 6px',
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
+            style={{ cursor: 'pointer', flexShrink: 0 }}
           >
             Esc
           </button>
@@ -354,18 +365,12 @@ function CommandPaletteDialog({ onClose }) {
           role="listbox"
           aria-label="Commands and routes"
           className="cmd-palette-list"
-          style={{
-            overflowY: 'auto',
-            padding: '0.5rem',
-            flex: 1,
-          }}
+          style={{ flex: 1, minHeight: 0, maxHeight: 'none' }}
         >
           {groupedSections.length === 0 ? (
             <div
               className="cmd-palette-empty"
               style={{
-                padding: '2.25rem 1rem',
-                textAlign: 'center',
                 display: 'flex',
                 flexDirection: 'column',
                 alignItems: 'center',
@@ -403,24 +408,25 @@ function CommandPaletteDialog({ onClose }) {
             groupedSections.map(({ group, entries }, sectionIdx) => (
               <div
                 key={group}
-                style={{ marginTop: sectionIdx === 0 ? 0 : '0.5rem' }}
+                style={{ marginTop: sectionIdx === 0 ? 0 : '0.35rem' }}
               >
-                <div
-                  style={{
-                    fontFamily: 'var(--font-mono)',
-                    fontSize: '0.625rem',
-                    fontWeight: 600,
-                    textTransform: 'uppercase',
-                    letterSpacing: '0.08em',
-                    color: 'var(--text-4)',
-                    padding: '0.35rem 0.625rem 0.25rem',
-                  }}
-                >
+                <div className="cmd-palette-group">
                   {group}
                 </div>
                 {entries.map(({ item, flatIndex }) => {
                   const Icon = item.icon;
                   const isActive = flatIndex === safeActiveIndex;
+                  const itemStyle = item.destructive
+                    ? isActive
+                      ? {
+                          justifyContent: 'space-between',
+                          background: 'var(--red-soft)',
+                          borderColor: 'var(--red-border)',
+                          color: 'var(--red)',
+                        }
+                      : { justifyContent: 'space-between', color: 'var(--red)' }
+                    : { justifyContent: 'space-between' };
+
                   return (
                     <button
                       key={item.id}
@@ -434,34 +440,7 @@ function CommandPaletteDialog({ onClose }) {
                       className={`cmd-palette-item${isActive ? ' active' : ''}`}
                       onMouseEnter={() => setActiveIndex(flatIndex)}
                       onClick={() => item.run()}
-                      style={{
-                        width: '100%',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: '0.75rem',
-                        padding: '0.55rem 0.625rem',
-                        borderRadius: 'var(--radius-sm)',
-                        border: isActive
-                          ? '1px solid var(--accent-border)'
-                          : '1px solid transparent',
-                        background: isActive
-                          ? item.destructive
-                            ? 'var(--red-soft)'
-                            : 'var(--accent-soft)'
-                          : 'transparent',
-                        color: item.destructive
-                          ? 'var(--red)'
-                          : isActive
-                            ? 'var(--text-1)'
-                            : 'var(--text-2)',
-                        cursor: 'pointer',
-                        textAlign: 'left',
-                        fontFamily: 'var(--font-sans)',
-                        fontSize: '0.84rem',
-                        fontWeight: isActive ? 600 : 500,
-                        transition: 'background 0.1s ease, border-color 0.1s ease',
-                      }}
+                      style={itemStyle}
                     >
                       <span style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', minWidth: 0 }}>
                         <Icon
@@ -512,34 +491,23 @@ function CommandPaletteDialog({ onClose }) {
         {/* Footer keyboard hints */}
         <div
           className="cmd-palette-footer"
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '0.75rem',
-            padding: '0.55rem 0.9rem',
-            borderTop: '1px solid var(--border)',
-            background: 'var(--bg-muted)',
-            fontFamily: 'var(--font-mono)',
-            fontSize: '0.65rem',
-            color: 'var(--text-4)',
-          }}
+          style={{ fontFamily: 'var(--font-mono)' }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '0.85rem', flexWrap: 'wrap' }}>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-              <kbd style={kbdStyle}>↑↓</kbd>
+              <kbd className="cmd-palette-kbd">↑↓</kbd>
               Navigate
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-              <kbd style={kbdStyle}>↵</kbd>
+              <kbd className="cmd-palette-kbd">↵</kbd>
               Open
             </span>
             <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.3rem' }}>
-              <kbd style={kbdStyle}>Esc</kbd>
+              <kbd className="cmd-palette-kbd">Esc</kbd>
               Close
             </span>
           </div>
-          <span>
+          <span style={{ whiteSpace: 'nowrap' }}>
             {filteredItems.length} {filteredItems.length === 1 ? 'result' : 'results'}
           </span>
         </div>
@@ -547,18 +515,6 @@ function CommandPaletteDialog({ onClose }) {
     </div>
   );
 }
-
-const kbdStyle = {
-  fontFamily: 'var(--font-mono)',
-  fontSize: '0.625rem',
-  fontWeight: 500,
-  lineHeight: 1.1,
-  padding: '2px 5px',
-  borderRadius: 'var(--radius-xs)',
-  background: 'var(--bg-surface)',
-  border: '1px solid var(--border)',
-  color: 'var(--text-3)',
-};
 
 export default function CommandPalette({ open, onClose }) {
   if (!open) return null;

@@ -57,14 +57,12 @@ function PageLoader() {
   );
 }
 
-function RepoHubRedirect() {
+function RepoHubRedirect({ tab }) {
   const { repoId } = useParams();
-  return (
-    <Navigate
-      to={repoId ? `/github/${encodeURIComponent(repoId)}` : '/github'}
-      replace
-    />
-  );
+  const target = repoId
+    ? `/github/${encodeURIComponent(repoId)}${tab ? `?tab=${tab}` : ''}`
+    : '/github';
+  return <Navigate to={target} replace />;
 }
 
 function AppLayout() {
@@ -79,7 +77,7 @@ function AppLayout() {
 
   useEffect(() => {
     const handleKeyDown = (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
+      if ((event.ctrlKey || event.metaKey) && (event.key || '').toLowerCase() === 'k') {
         event.preventDefault();
         setCmdOpen((open) => !open);
       }
@@ -103,9 +101,11 @@ function AppLayout() {
           sidebarOpen={sidebarOpen}
         />
         <main id="main-content" className="app-content">
-          <Suspense fallback={<PageLoader />}>
-            <Outlet />
-          </Suspense>
+          <ErrorBoundary key={location.pathname}>
+            <Suspense fallback={<PageLoader />}>
+              <Outlet />
+            </Suspense>
+          </ErrorBoundary>
         </main>
       </div>
       <CommandPalette open={cmdOpen} onClose={() => setCmdOpen(false)} />
@@ -115,7 +115,12 @@ function AppLayout() {
 
 function ProtectedRoute() {
   const { user, token } = useAuth();
-  return user && token ? <AppLayout /> : <Navigate to="/login" replace />;
+  const location = useLocation();
+  return user && token ? (
+    <AppLayout />
+  ) : (
+    <Navigate to="/login" state={{ from: location }} replace />
+  );
 }
 
 function AppRoutes() {
@@ -141,6 +146,10 @@ function AppRoutes() {
         }
       />
       <Route
+        path="/reset-password"
+        element={<Navigate to="/login" replace />}
+      />
+      <Route
         path="/reset-password/:token"
         element={
           isAuthenticated
@@ -161,9 +170,9 @@ function AppRoutes() {
         <Route path="/code-analyzer" element={<CodeAnalyzer />} />
         <Route path="/github" element={<GitHubRepos />} />
         <Route path="/github/:repoId" element={<GitHubRepoHub />} />
-        <Route path="/github/:repoId/system-design" element={<RepoHubRedirect />} />
-        <Route path="/github/:repoId/devops" element={<RepoHubRedirect />} />
-        <Route path="/github/:repoId/deploy-chat" element={<RepoHubRedirect />} />
+        <Route path="/github/:repoId/system-design" element={<RepoHubRedirect tab="design" />} />
+        <Route path="/github/:repoId/devops" element={<RepoHubRedirect tab="devops" />} />
+        <Route path="/github/:repoId/deploy-chat" element={<RepoHubRedirect tab="chat" />} />
         <Route path="/history" element={<History />} />
         <Route path="/debug" element={<ErrorDebugger />} />
         <Route path="/interview" element={<InterviewMode />} />

@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import apiClient from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
 import { sanitizeFilename, downloadTextFile } from '../utils/download';
+import { toDisplayText, toStringList } from '../utils/displayText';
 import PageHeader from '../components/common/PageHeader';
 import SafeMarkdown from '../components/common/SafeMarkdown';
 import ErrorMessage from '../components/common/ErrorMessage';
@@ -53,6 +54,18 @@ const GRADE_CONFIG = {
   Poor: { color: 'var(--red)', bg: 'var(--red-soft)', icon: XCircle },
 };
 
+const DEFAULT_GRADE_CONFIG = { color: 'var(--text-2)', bg: 'var(--bg-muted)', icon: CheckCircle };
+
+const GRADE_LOOKUP = Object.fromEntries(
+  Object.entries(GRADE_CONFIG).map(([key, cfg]) => [key.toLowerCase(), cfg])
+);
+
+const getGradeConfig = (grade) => {
+  const normalized = toDisplayText(grade).trim().toLowerCase();
+  if (!normalized) return DEFAULT_GRADE_CONFIG;
+  return GRADE_LOOKUP[normalized] || DEFAULT_GRADE_CONFIG;
+};
+
 const getScoreColor = (score) => {
   if (score >= 8) return 'var(--green)';
   if (score >= 6) return 'var(--blue)';
@@ -60,14 +73,77 @@ const getScoreColor = (score) => {
   return 'var(--red)';
 };
 
-const clampScore = (raw) => {
+const parseScore = (raw) => {
+  if (raw === null || raw === undefined || raw === '' || typeof raw === 'boolean') return null;
   const num = Number(raw);
-  if (!Number.isFinite(num)) return 0;
+  if (!Number.isFinite(num)) return null;
   return Math.min(10, Math.max(0, num));
 };
 
+const getLocalDateString = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const normalizeQuestion = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  if (typeof raw.question !== 'string' || !raw.question.trim()) return null;
+  return {
+    question: raw.question.trim(),
+    questionType: toDisplayText(raw.questionType),
+    difficulty: toDisplayText(raw.difficulty),
+    hints: toStringList(raw.hints),
+    keyPoints: toStringList(raw.keyPoints),
+  };
+};
+
+const normalizeEvaluation = (raw) => {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  return {
+    score: parseScore(raw.score),
+    grade: toDisplayText(raw.grade),
+    feedback: toDisplayText(raw.feedback),
+    strengths: toStringList(raw.strengths),
+    improvements: toStringList(raw.improvements),
+    modelAnswer: toDisplayText(raw.modelAnswer),
+    followUpQuestion: toDisplayText(raw.followUpQuestion),
+  };
+};
+
 const ScoreBar = ({ score, label = 'Score' }) => {
-  const safeScore = clampScore(score);
+  const safeScore = parseScore(score);
+  if (safeScore === null) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+        <div
+          aria-label={`${label}: not scored`}
+          style={{
+            flex: 1,
+            height: 8,
+            background: 'var(--bg-muted)',
+            border: '1px solid var(--border-sub)',
+            borderRadius: 99,
+          }}
+        />
+        <span
+          style={{
+            fontSize: '0.8rem',
+            fontWeight: 600,
+            fontFamily: 'var(--font-mono)',
+            color: 'var(--text-3)',
+            flexShrink: 0,
+            minWidth: '2.75rem',
+            textAlign: 'right',
+          }}
+        >
+          N/A
+        </span>
+      </div>
+    );
+  }
   const color = getScoreColor(safeScore);
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
@@ -113,51 +189,72 @@ const ScoreBar = ({ score, label = 'Score' }) => {
   );
 };
 
-const buildMarkdownReport = ({ topic, level, avgScore, evaluations }) => {
+const buildMarkdownReport = ({ topic, level, avgScore, scoredCount, evaluations }) => {
+  const avgLabel =
+    avgScore === null
+      ? 'N/A'
+      : scoredCount < evaluations.length
+        ? `${avgScore}/10 (${scoredCount} of ${evaluations.length} scored)`
+        : `${avgScore}/10`;
   const lines = [
-    `# System Design Interview Report: ${topic}`,
+    `# ${topic} Interview Report`,
     '',
     `- **Level:** ${level}`,
     `- **Questions Completed:** ${evaluations.length}`,
-    `- **Average Score:** ${avgScore}/10`,
-    `- **Date:** ${new Date().toISOString().slice(0, 10)}`,
+    `- **Average Score:** ${avgLabel}`,
+    `- **Date:** ${getLocalDateString()}`,
     '',
     '---',
     '',
   ];
 
   evaluations.forEach((ev, idx) => {
-    lines.push(`## Question ${idx + 1}: ${ev.question || 'Untitled question'}`);
+    const qText = toDisplayText(ev.question) || 'Untitled question';
+    const qType = toDisplayText(ev.questionType);
+    const diff = toDisplayText(ev.difficulty);
+    const gradeText = toDisplayText(ev.grade);
+    const scoreVal = parseScore(ev.score);
+    const feedbackText = toDisplayText(ev.feedback);
+    const modelAnswerText = toDisplayText(ev.modelAnswer);
+    const strengths = toStringList(ev.strengths);
+    const improvements = toStringList(ev.improvements);
+    const keyPoints = toStringList(ev.keyPoints);
+
+    lines.push(`## Question ${idx + 1}: ${qText}`);
     const meta = [];
-    if (ev.questionType) meta.push(`Type: ${ev.questionType}`);
-    if (ev.difficulty) meta.push(`Difficulty: ${ev.difficulty}`);
-    meta.push(`Score: ${clampScore(ev.score)}/10 (${ev.grade || 'Graded'})`);
+    if (qType) meta.push(`Type: ${qType}`);
+    if (diff) meta.push(`Difficulty: ${diff}`);
+    if (scoreVal !== null) {
+      meta.push(`Score: ${scoreVal}/10 (${gradeText || 'Graded'})`);
+    } else {
+      meta.push(`Score: N/A (${gradeText || 'Not graded'})`);
+    }
     lines.push(`*${meta.join(' · ')}*`);
     lines.push('');
 
     if (ev.userAnswer) {
       lines.push('### Your Answer', '', ev.userAnswer, '');
     }
-    if (ev.feedback) {
-      lines.push('### Feedback', '', ev.feedback, '');
+    if (feedbackText) {
+      lines.push('### Feedback', '', feedbackText, '');
     }
-    if (Array.isArray(ev.strengths) && ev.strengths.length > 0) {
+    if (strengths.length > 0) {
       lines.push('### Strengths', '');
-      ev.strengths.forEach((s) => lines.push(`- ${s}`));
+      strengths.forEach((s) => lines.push(`- ${s}`));
       lines.push('');
     }
-    if (Array.isArray(ev.improvements) && ev.improvements.length > 0) {
+    if (improvements.length > 0) {
       lines.push('### Areas to Improve', '');
-      ev.improvements.forEach((imp) => lines.push(`- ${imp}`));
+      improvements.forEach((imp) => lines.push(`- ${imp}`));
       lines.push('');
     }
-    if (Array.isArray(ev.keyPoints) && ev.keyPoints.length > 0) {
+    if (keyPoints.length > 0) {
       lines.push('### Key Points', '');
-      ev.keyPoints.forEach((kp) => lines.push(`- ${kp}`));
+      keyPoints.forEach((kp) => lines.push(`- ${kp}`));
       lines.push('');
     }
-    if (ev.modelAnswer) {
-      lines.push('### Model Answer', '', ev.modelAnswer, '');
+    if (modelAnswerText) {
+      lines.push('### Model Answer', '', modelAnswerText, '');
     }
     lines.push('---', '');
   });
@@ -188,17 +285,28 @@ export default function InterviewMode() {
   const answerRef = useRef(null);
   const focusTimerRef = useRef(null);
   const requestSeqRef = useRef(0);
+  const abortRef = useRef(null);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     return () => {
-      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+      requestSeqRef.current += 1;
+      inFlightRef.current = false;
+      abortRef.current?.abort();
+      if (focusTimerRef.current) {
+        clearTimeout(focusTimerRef.current);
+        focusTimerRef.current = null;
+      }
     };
   }, []);
 
-  const validScores = evaluations.map((ev) => clampScore(ev.score));
-  const avgScore = validScores.length
+  const validScores = evaluations
+    .map((ev) => parseScore(ev.score))
+    .filter((s) => s !== null);
+  const hasScores = validScores.length > 0;
+  const avgScore = hasScores
     ? Math.round((validScores.reduce((sum, s) => sum + s, 0) / validScores.length) * 10) / 10
-    : 0;
+    : null;
 
   const scheduleFocusAnswer = () => {
     if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
@@ -213,21 +321,33 @@ export default function InterviewMode() {
     setShowModelAnswer(false);
   };
 
+  const isAbortError = (err) =>
+    err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED';
+
   const startInterview = async () => {
-    if (!topic || !level || loading) return;
+    if (!topic || !level || loading || inFlightRef.current) return;
     const seq = ++requestSeqRef.current;
+    inFlightRef.current = true;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError('');
     try {
-      const { data } = await apiClient.post('/interview/question', {
-        topic,
-        level,
-        previousQuestions: [],
-      });
+      const { data } = await apiClient.post(
+        '/interview/question',
+        {
+          topic,
+          level,
+          previousQuestions: [],
+        },
+        { signal: controller.signal }
+      );
       if (seq !== requestSeqRef.current) return;
 
-      const nextQ = data?.data;
-      if (!nextQ || !nextQ.question) {
+      const nextQ = normalizeQuestion(data?.data);
+      if (!nextQ) {
         throw new Error('Received an incomplete question from the server. Please try again.');
       }
 
@@ -242,31 +362,44 @@ export default function InterviewMode() {
       setPhase('interview');
       scheduleFocusAnswer();
     } catch (err) {
+      if (isAbortError(err)) return;
       if (seq !== requestSeqRef.current) return;
       setError(err?.message || 'Failed to load question. Please try again.');
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   const submitAnswer = async () => {
     const trimmed = answer.trim();
-    if (!trimmed || loading || !currentQuestion) return;
+    if (!trimmed || loading || inFlightRef.current || !currentQuestion) return;
     const seq = ++requestSeqRef.current;
+    inFlightRef.current = true;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError('');
     try {
-      const { data } = await apiClient.post('/interview/evaluate', {
-        topic,
-        level,
-        question: currentQuestion.question,
-        answer: trimmed,
-      });
+      const { data } = await apiClient.post(
+        '/interview/evaluate',
+        {
+          topic,
+          level,
+          question: currentQuestion.question,
+          answer: trimmed,
+        },
+        { signal: controller.signal }
+      );
       if (seq !== requestSeqRef.current) return;
 
-      const evalData = data?.data;
+      const evalData = normalizeEvaluation(data?.data);
       if (!evalData) {
-        throw new Error('Evaluation returned an empty response. Please try again.');
+        throw new Error('Evaluation returned an unexpected response. Please try again.');
       }
 
       const record = {
@@ -275,21 +408,25 @@ export default function InterviewMode() {
         question: currentQuestion.question,
         questionType: currentQuestion.questionType,
         difficulty: currentQuestion.difficulty,
-        keyPoints: Array.isArray(currentQuestion.keyPoints) ? currentQuestion.keyPoints : [],
+        keyPoints: currentQuestion.keyPoints,
         userAnswer: trimmed,
       };
       setEvaluation(evalData);
       setEvaluations((prev) => [...prev, record]);
     } catch (err) {
+      if (isAbortError(err)) return;
       if (seq !== requestSeqRef.current) return;
       setError(err?.message || 'Evaluation failed. Please try again.');
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   const nextQuestion = async () => {
-    if (loading) return;
+    if (loading || inFlightRef.current) return;
     if (questionNum >= totalQ) {
       setError('');
       setPhase('complete');
@@ -297,33 +434,45 @@ export default function InterviewMode() {
     }
 
     const seq = ++requestSeqRef.current;
+    inFlightRef.current = true;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+
     setLoading(true);
     setError('');
     try {
+      const followUp = toDisplayText(evaluation?.followUpQuestion);
       const canUseFollowUp =
         askFollowUps &&
-        typeof evaluation?.followUpQuestion === 'string' &&
-        evaluation.followUpQuestion.trim().length > 0 &&
-        !previousQuestions.includes(evaluation.followUpQuestion.trim());
+        followUp.length > 0 &&
+        !previousQuestions.includes(followUp);
 
       let nextQ;
       if (canUseFollowUp) {
         nextQ = {
-          question: evaluation.followUpQuestion.trim(),
+          question: followUp,
           questionType: 'follow-up',
           difficulty: level,
           hints: [],
           keyPoints: [],
         };
       } else {
-        const { data } = await apiClient.post('/interview/question', {
-          topic,
-          level,
-          previousQuestions,
-        });
+        const truncatedPrevious = previousQuestions
+          .map((q) => String(q).slice(0, 1000))
+          .slice(-50);
+        const { data } = await apiClient.post(
+          '/interview/question',
+          {
+            topic,
+            level,
+            previousQuestions: truncatedPrevious,
+          },
+          { signal: controller.signal }
+        );
         if (seq !== requestSeqRef.current) return;
-        nextQ = data?.data;
-        if (!nextQ || !nextQ.question) {
+        nextQ = normalizeQuestion(data?.data);
+        if (!nextQ) {
           throw new Error('Received an incomplete question from the server. Please try again.');
         }
       }
@@ -338,15 +487,26 @@ export default function InterviewMode() {
       resetQuestionToggles();
       scheduleFocusAnswer();
     } catch (err) {
+      if (isAbortError(err)) return;
       if (seq !== requestSeqRef.current) return;
       setError(err?.message || 'Failed to load next question. Please try again.');
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   const restart = () => {
     requestSeqRef.current += 1;
+    inFlightRef.current = false;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    if (focusTimerRef.current) {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
+    }
     setLoading(false);
     setPhase('setup');
     setTopic('');
@@ -363,7 +523,13 @@ export default function InterviewMode() {
   };
 
   const handleExportMarkdown = () => {
-    const md = buildMarkdownReport({ topic, level, avgScore, evaluations });
+    const md = buildMarkdownReport({
+      topic,
+      level,
+      avgScore,
+      scoredCount: validScores.length,
+      evaluations,
+    });
     const filename = `${sanitizeFilename(`interview-${topic}-${level}`)}.md`;
     downloadTextFile(md, filename, 'text/markdown');
     toast.success('Interview report exported as Markdown.');
@@ -373,9 +539,9 @@ export default function InterviewMode() {
     setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
-  const hints = Array.isArray(currentQuestion?.hints) ? currentQuestion.hints : [];
-  const keyPoints = Array.isArray(currentQuestion?.keyPoints) ? currentQuestion.keyPoints : [];
-  const gradeCfg = evaluation ? GRADE_CONFIG[evaluation.grade] || GRADE_CONFIG.Good : null;
+  const hints = currentQuestion?.hints || [];
+  const keyPoints = currentQuestion?.keyPoints || [];
+  const gradeCfg = evaluation ? getGradeConfig(evaluation.grade) : null;
   const GradeIcon = gradeCfg?.icon;
 
   return (
@@ -384,7 +550,7 @@ export default function InterviewMode() {
         eyebrow="Practice"
         icon={GraduationCap}
         iconTone="yellow"
-        title="System Design Interview"
+        title="Interview Prep"
         subtitle="Structured mock interview practice with rubric feedback."
         actions={
           phase !== 'setup' ? (
@@ -480,7 +646,7 @@ export default function InterviewMode() {
                 <p style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.45rem' }}>
                   Question Count
                 </p>
-                <div style={{ display: 'flex', gap: '0.5rem' }} role="group" aria-label="Number of interview questions">
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }} role="group" aria-label="Number of interview questions">
                   {QUESTION_COUNTS.map((count) => {
                     const selected = totalQ === count;
                     return (
@@ -552,7 +718,7 @@ export default function InterviewMode() {
                       width: 18,
                       height: 18,
                       borderRadius: '50%',
-                      background: askFollowUps ? '#ffffff' : 'var(--text-3)',
+                      background: askFollowUps ? 'var(--accent-text)' : 'var(--text-3)',
                       display: 'block',
                     }}
                   />
@@ -757,6 +923,7 @@ export default function InterviewMode() {
                   id="interview-answer"
                   className="input"
                   value={answer}
+                  disabled={loading}
                   maxLength={MAX_ANSWER_LENGTH}
                   onChange={(e) => setAnswer(e.target.value)}
                   onKeyDown={(e) => {
@@ -811,9 +978,9 @@ export default function InterviewMode() {
                 </div>
                 <ScoreBar score={evaluation.score} label="Question score" />
                 {evaluation.feedback && (
-                  <p style={{ fontSize: '0.86rem', color: 'var(--text-2)', marginTop: '0.875rem', lineHeight: 1.65 }}>
-                    {evaluation.feedback}
-                  </p>
+                  <div style={{ marginTop: '0.875rem' }}>
+                    <SafeMarkdown content={evaluation.feedback} />
+                  </div>
                 )}
               </div>
 
@@ -999,15 +1166,25 @@ export default function InterviewMode() {
                 fontSize: '2.5rem',
                 fontWeight: 800,
                 fontFamily: 'var(--font-display)',
-                color: getScoreColor(avgScore),
+                color: hasScores ? getScoreColor(avgScore) : 'var(--text-3)',
                 lineHeight: 1.05,
               }}
             >
-              {avgScore}
-              <span style={{ fontSize: '1rem', color: 'var(--text-3)', fontWeight: 600 }}>/10</span>
+              {hasScores ? (
+                <>
+                  {avgScore}
+                  <span style={{ fontSize: '1rem', color: 'var(--text-3)', fontWeight: 600 }}>/10</span>
+                </>
+              ) : (
+                'N/A'
+              )}
             </p>
             <p style={{ fontSize: '0.86rem', color: 'var(--text-2)', marginTop: '0.5rem' }}>
-              Average across {evaluations.length} question{evaluations.length === 1 ? '' : 's'} · {topic} · {level}
+              {hasScores && validScores.length !== evaluations.length
+                ? `Average across ${validScores.length} scored of ${evaluations.length} question${evaluations.length === 1 ? '' : 's'} · ${topic} · ${level}`
+                : hasScores
+                  ? `Average across ${validScores.length} question${validScores.length === 1 ? '' : 's'} · ${topic} · ${level}`
+                  : `${evaluations.length} question${evaluations.length === 1 ? '' : 's'} completed (no numeric scores) · ${topic} · ${level}`}
             </p>
 
             <div style={{ marginTop: '1.125rem', display: 'flex', justifyContent: 'center' }}>
@@ -1039,7 +1216,7 @@ export default function InterviewMode() {
               {evaluations.map((ev, i) => {
                 const cardId = ev.id || `eval-${i}`;
                 const isExpanded = Boolean(expandedCards[cardId]);
-                const evGrade = GRADE_CONFIG[ev.grade] || GRADE_CONFIG.Good;
+                const evGrade = getGradeConfig(ev.grade);
                 return (
                   <div
                     key={cardId}
@@ -1083,7 +1260,7 @@ export default function InterviewMode() {
                       </span>
                       <div style={{ flex: 1, minWidth: 0 }}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
-                          <p style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', lineHeight: 1.45, flex: 1, minWidth: 180 }}>
+                          <p style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', lineHeight: 1.45, flex: '1 1 140px', minWidth: 0, overflowWrap: 'break-word' }}>
                             {ev.question}
                           </p>
                           {ev.grade && (
@@ -1126,9 +1303,7 @@ export default function InterviewMode() {
                             <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.3rem' }}>
                               Feedback
                             </p>
-                            <p style={{ fontSize: '0.83rem', color: 'var(--text-2)', lineHeight: 1.6 }}>
-                              {ev.feedback}
-                            </p>
+                            <SafeMarkdown content={ev.feedback} />
                           </div>
                         )}
                         <div className="grid-2" style={{ gap: '0.75rem' }}>

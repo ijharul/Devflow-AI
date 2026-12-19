@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import apiClient, { invalidateCache } from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
 import { sanitizeFilename, downloadTextFile } from '../utils/download';
@@ -135,15 +135,27 @@ const formatDate = (value) => {
   });
 };
 
+const safeStringify = (value) => {
+  try {
+    return JSON.stringify(value, null, 2) || '';
+  } catch {
+    return String(value ?? '');
+  }
+};
+
 const toSafeText = (value) => {
   if (value === null || value === undefined) return '';
   if (typeof value === 'string') return value;
   if (typeof value === 'number' || typeof value === 'boolean') return String(value);
-  try {
-    return JSON.stringify(value, null, 2);
-  } catch {
-    return String(value);
-  }
+  return safeStringify(value);
+};
+
+const getVerdictColor = (verdict) => {
+  const normalized = String(verdict ?? '').trim().toLowerCase().replace(/[-_]+/g, ' ');
+  if (normalized.includes('not recommended')) return 'var(--red)';
+  if (normalized.includes('conditional')) return 'var(--yellow)';
+  if (normalized.includes('recommended')) return 'var(--green)';
+  return 'var(--text-2)';
 };
 
 const sectionLabelStyle = {
@@ -244,7 +256,7 @@ const FormattedResult = ({ item, rawJson }) => {
     renderedKeys.add('language');
   }
   if (typeof result.verdict === 'string' && result.verdict.length < 28) {
-    scalarChips.push({ label: 'Verdict', value: result.verdict, color: 'var(--green)' });
+    scalarChips.push({ label: 'Verdict', value: result.verdict, color: getVerdictColor(result.verdict) });
     renderedKeys.add('verdict');
   }
   if (result.migrationComplexity) {
@@ -395,11 +407,12 @@ const FormattedResult = ({ item, rawJson }) => {
           <p style={sectionLabelStyle}>Impact Analysis</p>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.5rem' }}>
             {impactEntries.map(([key, val]) => {
-              const rating = val.rating || 'neutral';
+              const rating = typeof val.rating === 'string' ? val.rating : 'neutral';
+              const normalizedRating = rating.trim().toLowerCase();
               const tone =
-                rating === 'positive'
+                normalizedRating === 'positive'
                   ? 'var(--green)'
-                  : rating === 'negative'
+                  : normalizedRating === 'negative'
                     ? 'var(--red)'
                     : 'var(--text-3)';
               return (
@@ -578,7 +591,7 @@ const FormattedResult = ({ item, rawJson }) => {
     blocks.push(
       <CodeBlock
         key="additional-fields"
-        code={JSON.stringify(remainingObj, null, 2)}
+        code={safeStringify(remainingObj)}
         language="json"
         title="Additional Fields"
         collapsible
@@ -595,7 +608,7 @@ const FormattedResult = ({ item, rawJson }) => {
   return <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>{blocks}</div>;
 };
 
-const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarring }) => {
+const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarring, isDeleting }) => {
   const cfg = getTypeConfig(item.type);
   const Icon = cfg.icon;
   const dateLabel = formatDate(item.createdAt);
@@ -607,6 +620,7 @@ const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarri
         padding: '0.875rem 1.125rem',
         display: 'flex',
         alignItems: 'center',
+        flexWrap: 'wrap',
         gap: '0.875rem',
         cursor: 'default',
       }}
@@ -628,7 +642,7 @@ const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarri
         <Icon size={16} style={{ color: cfg.color }} />
       </div>
 
-      <div style={{ flex: 1, minWidth: 0 }}>
+      <div style={{ flex: '1 1 180px', minWidth: 0 }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
           <p
             style={{
@@ -674,12 +688,12 @@ const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarri
         </p>
       </div>
 
-      <div style={{ display: 'flex', gap: '0.375rem', flexShrink: 0 }}>
+      <div style={{ display: 'flex', gap: '0.375rem', flexShrink: 0, marginLeft: 'auto', flexWrap: 'wrap' }}>
         <button
           type="button"
           className="icon-btn"
           onClick={() => onStar(item._id, Boolean(item.starred))}
-          disabled={isStarring}
+          disabled={isStarring || isDeleting}
           aria-label={item.starred ? 'Remove star' : 'Star item'}
           aria-pressed={Boolean(item.starred)}
           title={item.starred ? 'Unstar' : 'Star'}
@@ -698,7 +712,7 @@ const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarri
           type="button"
           className="icon-btn"
           onClick={() => onView(item._id)}
-          disabled={isLoadingDetail}
+          disabled={isLoadingDetail || isDeleting}
           aria-label="View saved result"
           title="View full result"
           style={{
@@ -718,6 +732,7 @@ const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarri
           type="button"
           className="icon-btn"
           onClick={() => onDelete(item._id)}
+          disabled={isDeleting}
           aria-label="Delete history item"
           title="Delete"
           style={{
@@ -728,7 +743,11 @@ const HistoryItem = ({ item, onDelete, onStar, onView, isLoadingDetail, isStarri
             color: 'var(--red)',
           }}
         >
-          <Trash2 size={15} aria-hidden="true" />
+          {isDeleting ? (
+            <span className="spinner spinner-sm" aria-label="Deleting item" />
+          ) : (
+            <Trash2 size={15} aria-hidden="true" />
+          )}
         </button>
       </div>
     </div>
@@ -741,8 +760,10 @@ const ResultModal = ({ item, onClose, onToggleStar, isStarring }) => {
   const closeBtnRef = useRef(null);
   const previousFocusRef = useRef(null);
 
+  const itemId = item?._id ?? (item ? '__open__' : null);
+
   useEffect(() => {
-    if (!item) return undefined;
+    if (!itemId) return undefined;
     previousFocusRef.current = document.activeElement;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
@@ -759,15 +780,11 @@ const ResultModal = ({ item, onClose, onToggleStar, isStarring }) => {
         previousFocusRef.current.focus();
       }
     };
-  }, [item, onClose]);
+  }, [itemId, onClose]);
 
   const rawJson = useMemo(() => {
-    if (!item) return '';
-    try {
-      return JSON.stringify(item.result, null, 2) || '';
-    } catch {
-      return String(item.result ?? '');
-    }
+    if (!item || item.result === null || item.result === undefined) return '';
+    return safeStringify(item.result);
   }, [item]);
 
   if (!item) return null;
@@ -777,6 +794,7 @@ const ResultModal = ({ item, onClose, onToggleStar, isStarring }) => {
   const filename = `${sanitizeFilename(item.title || item.type || 'history-result')}.json`;
 
   const handleDownloadJson = () => {
+    if (!rawJson) return;
     downloadTextFile(rawJson, filename, 'application/json');
     toast.success('JSON file downloaded.');
   };
@@ -934,12 +952,14 @@ const ResultModal = ({ item, onClose, onToggleStar, isStarring }) => {
               label="Copy JSON"
               copiedLabel="Copied"
               size={13}
+              disabled={!rawJson}
               ariaLabel="Copy result JSON to clipboard"
             />
             <button
               type="button"
               className="btn-secondary"
               onClick={handleDownloadJson}
+              disabled={!rawJson}
               style={{ minHeight: 34, fontSize: '0.78rem', padding: '0.35rem 0.75rem' }}
             >
               <Download size={13} aria-hidden="true" />
@@ -985,6 +1005,11 @@ const ResultModal = ({ item, onClose, onToggleStar, isStarring }) => {
 
 const ClearConfirmModal = ({ open, activeTabLabel, isAll, clearing, onCancel, onConfirm }) => {
   const cancelBtnRef = useRef(null);
+  const clearingRef = useRef(clearing);
+
+  useEffect(() => {
+    clearingRef.current = clearing;
+  }, [clearing]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -993,14 +1018,14 @@ const ClearConfirmModal = ({ open, activeTabLabel, isAll, clearing, onCancel, on
     cancelBtnRef.current?.focus();
 
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && !clearing) onCancel();
+      if (e.key === 'Escape' && !clearingRef.current) onCancel();
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, clearing, onCancel]);
+  }, [open, onCancel]);
 
   if (!open) return null;
 
@@ -1048,7 +1073,7 @@ const ClearConfirmModal = ({ open, activeTabLabel, isAll, clearing, onCancel, on
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.625rem', marginTop: '1.25rem' }}>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.625rem', marginTop: '1.25rem', flexWrap: 'wrap' }}>
           <button
             ref={cancelBtnRef}
             type="button"
@@ -1069,7 +1094,7 @@ const ClearConfirmModal = ({ open, activeTabLabel, isAll, clearing, onCancel, on
               borderRadius: 'var(--radius-sm, 8px)',
               border: '1px solid var(--red)',
               background: 'var(--red)',
-              color: '#ffffff',
+              color: 'var(--danger-text)',
               fontSize: '0.84rem',
               fontWeight: 600,
               fontFamily: 'inherit',
@@ -1100,18 +1125,21 @@ const ClearConfirmModal = ({ open, activeTabLabel, isAll, clearing, onCancel, on
 
 export default function History() {
   const toast = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const starredOnly = searchParams.get('starred') === 'true';
+
   const [items, setItems] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [activeTab, setActiveTab] = useState('all');
-  const [starredOnly, setStarredOnly] = useState(false);
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [viewItem, setViewItem] = useState(null);
   const [loadingItem, setLoadingItem] = useState(null);
   const [starringIds, setStarringIds] = useState(() => new Set());
+  const [deletingIds, setDeletingIds] = useState(() => new Set());
   const [error, setError] = useState('');
   const [clearing, setClearing] = useState(false);
   const [confirmClearOpen, setConfirmClearOpen] = useState(false);
@@ -1120,6 +1148,20 @@ export default function History() {
   const viewSeqRef = useRef(0);
   const fetchAbortRef = useRef(null);
   const viewAbortRef = useRef(null);
+  const loadingItemIdRef = useRef(null);
+  const starringIdsRef = useRef(new Set());
+  const deletingIdsRef = useRef(new Set());
+  const clearingRef = useRef(false);
+  const tabRefs = useRef({});
+  const listKeyRef = useRef(`${activeTab}|${starredOnly}|${page}`);
+
+  useEffect(() => {
+    clearingRef.current = clearing;
+  }, [clearing]);
+
+  useEffect(() => {
+    listKeyRef.current = `${activeTab}|${starredOnly}|${page}`;
+  }, [activeTab, starredOnly, page]);
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(searchInput), 200);
@@ -1143,6 +1185,7 @@ export default function History() {
       setLoading(true);
     }
     setError('');
+    let adjustingPage = false;
     try {
       const params = new URLSearchParams({
         type: activeTab,
@@ -1167,6 +1210,8 @@ export default function History() {
       setTotalPages(computedPages);
 
       if (page > computedPages) {
+        adjustingPage = true;
+        setLoading(true);
         setPage(computedPages);
       }
     } catch (err) {
@@ -1176,7 +1221,7 @@ export default function History() {
       if (seq !== fetchSeqRef.current) return;
       setError(err?.message || 'Failed to load history.');
     } finally {
-      if (seq === fetchSeqRef.current) {
+      if (seq === fetchSeqRef.current && !adjustingPage) {
         setLoading(false);
       }
     }
@@ -1199,6 +1244,7 @@ export default function History() {
     });
     if (starredOnly) params.set('starred', 'true');
 
+    let adjustingPage = false;
     apiClient
       .get(`/history?${params.toString()}`, {
         cache: false,
@@ -1220,6 +1266,8 @@ export default function History() {
         setTotalPages(computedPages);
         setError('');
         if (page > computedPages) {
+          adjustingPage = true;
+          setLoading(true);
           setPage(computedPages);
         }
       })
@@ -1231,7 +1279,7 @@ export default function History() {
         setError(err?.message || 'Failed to load history.');
       })
       .finally(() => {
-        if (seq === fetchSeqRef.current) {
+        if (seq === fetchSeqRef.current && !adjustingPage) {
           setLoading(false);
         }
       });
@@ -1249,29 +1297,70 @@ export default function History() {
     setPage(1);
   };
 
+  const handleTabKeyDown = (e, currentIndex) => {
+    let nextIndex = -1;
+    if (e.key === 'ArrowRight') nextIndex = (currentIndex + 1) % TABS.length;
+    else if (e.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + TABS.length) % TABS.length;
+    else if (e.key === 'Home') nextIndex = 0;
+    else if (e.key === 'End') nextIndex = TABS.length - 1;
+    if (nextIndex === -1) return;
+
+    e.preventDefault();
+    const nextTab = TABS[nextIndex];
+    handleTabChange(nextTab.key);
+    tabRefs.current[nextTab.key]?.focus();
+  };
+
   const handleToggleStarredOnly = () => {
     setLoading(true);
     setError('');
-    setStarredOnly((prev) => !prev);
     setPage(1);
+    const nextParams = new URLSearchParams(searchParams);
+    if (starredOnly) {
+      nextParams.delete('starred');
+    } else {
+      nextParams.set('starred', 'true');
+    }
+    setSearchParams(nextParams, { replace: true });
   };
 
+  const handleCloseModal = useCallback(() => {
+    setViewItem(null);
+  }, []);
+
+  const handleCancelClear = useCallback(() => {
+    if (!clearingRef.current) setConfirmClearOpen(false);
+  }, []);
+
   const handleDelete = async (id) => {
+    if (deletingIdsRef.current.has(id)) return;
+    deletingIdsRef.current.add(id);
+    setDeletingIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
+
+    if (loadingItemIdRef.current === id) {
+      viewAbortRef.current?.abort();
+      viewSeqRef.current += 1;
+      loadingItemIdRef.current = null;
+      setLoadingItem(null);
+    }
+
     try {
-      await apiClient.delete(`/history/${id}`);
+      await apiClient.delete(`/history/${encodeURIComponent(id)}`);
       invalidateCache('/history');
 
-      if (viewItem?._id === id) {
-        setViewItem(null);
-      }
+      setViewItem((prev) => (prev?._id === id ? null : prev));
 
-      const nextTotal = Math.max(0, total - 1);
-      const remainingOnPage = items.length - 1;
-      setTotal(nextTotal);
+      const remainingOnPage = items.filter((item) => item._id !== id).length;
+      setTotal((prev) => Math.max(0, prev - 1));
       setItems((prev) => prev.filter((item) => item._id !== id));
       toast.success('History item deleted.');
 
       if (remainingOnPage === 0 && page > 1) {
+        setLoading(true);
         setPage((p) => Math.max(1, p - 1));
       } else {
         fetchHistory();
@@ -1280,22 +1369,33 @@ export default function History() {
       const msg = err?.message || 'Failed to delete item.';
       setError(msg);
       toast.error(msg);
+    } finally {
+      deletingIdsRef.current.delete(id);
+      setDeletingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const handleStar = async (id, currentStarred) => {
-    if (starringIds.has(id)) return;
-    const prevItems = items;
-    const prevTotal = total;
-    const prevViewItem = viewItem;
+    if (starringIdsRef.current.has(id) || deletingIdsRef.current.has(id)) return;
 
+    const requestListKey = `${activeTab}|${starredOnly}|${page}`;
+    const targetIndex = items.findIndex((item) => item._id === id);
+    const targetItem = targetIndex >= 0 ? items[targetIndex] : null;
+    const optimisticallyRemoved = Boolean(starredOnly && currentStarred && targetItem);
+    const shouldShiftPageOnRemove = starredOnly && items.length === 1 && page > 1;
+
+    starringIdsRef.current.add(id);
     setStarringIds((prev) => {
       const next = new Set(prev);
       next.add(id);
       return next;
     });
 
-    if (starredOnly && currentStarred) {
+    if (optimisticallyRemoved) {
       setItems((prev) => prev.filter((item) => item._id !== id));
       setTotal((prev) => Math.max(0, prev - 1));
     } else {
@@ -1303,24 +1403,72 @@ export default function History() {
         prev.map((item) => (item._id === id ? { ...item, starred: !currentStarred } : item))
       );
     }
-    if (viewItem?._id === id) {
-      setViewItem((prev) => (prev ? { ...prev, starred: !currentStarred } : prev));
-    }
+    setViewItem((prev) => (prev && prev._id === id ? { ...prev, starred: !currentStarred } : prev));
 
     try {
-      await apiClient.patch(`/history/${id}/star`);
+      const { data } = await apiClient.patch(`/history/${encodeURIComponent(id)}/star`);
       invalidateCache('/history');
-      if (starredOnly && currentStarred && prevItems.length === 1 && page > 1) {
-        setPage((p) => Math.max(1, p - 1));
+      const serverStarred =
+        typeof data?.data?.starred === 'boolean' ? data.data.starred : !currentStarred;
+
+      setViewItem((prev) => (prev && prev._id === id ? { ...prev, starred: serverStarred } : prev));
+
+      if (listKeyRef.current === requestListKey) {
+        if (starredOnly) {
+          if (!serverStarred) {
+            if (!optimisticallyRemoved && targetItem) {
+              setItems((prev) => prev.filter((item) => item._id !== id));
+              setTotal((prev) => Math.max(0, prev - 1));
+            }
+            if (shouldShiftPageOnRemove) {
+              setLoading(true);
+              setPage((p) => Math.max(1, p - 1));
+            }
+          } else if (optimisticallyRemoved && targetItem) {
+            setItems((prev) => {
+              if (prev.some((item) => item._id === id)) {
+                return prev.map((item) => (item._id === id ? { ...item, starred: true } : item));
+              }
+              const next = [...prev];
+              next.splice(Math.min(targetIndex, next.length), 0, { ...targetItem, starred: true });
+              return next;
+            });
+            setTotal((prev) => prev + 1);
+          } else {
+            setItems((prev) =>
+              prev.map((item) => (item._id === id ? { ...item, starred: serverStarred } : item))
+            );
+          }
+        } else {
+          setItems((prev) =>
+            prev.map((item) => (item._id === id ? { ...item, starred: serverStarred } : item))
+          );
+        }
       }
     } catch (err) {
-      setItems(prevItems);
-      setTotal(prevTotal);
-      if (prevViewItem?._id === id) {
-        setViewItem(prevViewItem);
+      setViewItem((prev) => (prev && prev._id === id ? { ...prev, starred: currentStarred } : prev));
+      if (listKeyRef.current === requestListKey) {
+        if (optimisticallyRemoved && targetItem) {
+          setItems((prev) => {
+            if (prev.some((item) => item._id === id)) {
+              return prev.map((item) =>
+                item._id === id ? { ...item, starred: currentStarred } : item
+              );
+            }
+            const next = [...prev];
+            next.splice(Math.min(targetIndex, next.length), 0, { ...targetItem, starred: currentStarred });
+            return next;
+          });
+          setTotal((prev) => prev + 1);
+        } else {
+          setItems((prev) =>
+            prev.map((item) => (item._id === id ? { ...item, starred: currentStarred } : item))
+          );
+        }
       }
       toast.error(err?.message || 'Failed to update star status.');
     } finally {
+      starringIdsRef.current.delete(id);
       setStarringIds((prev) => {
         const next = new Set(prev);
         next.delete(id);
@@ -1330,20 +1478,28 @@ export default function History() {
   };
 
   const handleView = async (id) => {
+    if (deletingIdsRef.current.has(id)) return;
     const seq = ++viewSeqRef.current;
     viewAbortRef.current?.abort();
     const controller = new AbortController();
     viewAbortRef.current = controller;
+    loadingItemIdRef.current = id;
 
     setLoadingItem(id);
     setError('');
     try {
-      const { data } = await apiClient.get(`/history/${id}`, {
+      const { data } = await apiClient.get(`/history/${encodeURIComponent(id)}`, {
         cache: false,
         signal: controller.signal,
       });
       if (seq !== viewSeqRef.current) return;
-      setViewItem(data?.data || null);
+      const detail = data?.data || null;
+      if (!detail) {
+        setViewItem(null);
+        toast.error('This history item could not be found or has no saved details.');
+        return;
+      }
+      setViewItem(detail);
     } catch (err) {
       if (err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
         return;
@@ -1354,6 +1510,7 @@ export default function History() {
       toast.error(msg);
     } finally {
       if (seq === viewSeqRef.current) {
+        loadingItemIdRef.current = null;
         setLoadingItem(null);
       }
     }
@@ -1373,6 +1530,7 @@ export default function History() {
           : 'Cleared non-starred history items.'
       );
       if (page !== 1) {
+        setLoading(true);
         setPage(1);
       } else {
         fetchHistory();
@@ -1404,6 +1562,7 @@ export default function History() {
 
   const rangeStart = total === 0 ? 0 : (page - 1) * PAGE_LIMIT + 1;
   const rangeEnd = Math.min(total, (page - 1) * PAGE_LIMIT + items.length);
+  const clearDisabled = clearing || total === 0 || starredOnly;
 
   return (
     <div className="page" style={{ maxWidth: 1200, margin: '0 auto' }}>
@@ -1417,17 +1576,22 @@ export default function History() {
             type="button"
             className="btn-secondary"
             onClick={() => setConfirmClearOpen(true)}
-            disabled={clearing || total === 0}
+            disabled={clearDisabled}
+            title={
+              starredOnly
+                ? 'Clear only deletes non-starred items. Turn off the Starred filter to clear.'
+                : 'Delete all non-starred items in this view'
+            }
             style={{
               minHeight: 36,
-              color: total === 0 ? 'var(--text-4)' : 'var(--red)',
-              borderColor: total === 0 ? 'var(--border)' : 'color-mix(in srgb, var(--red) 28%, transparent)',
-              background: total === 0 ? 'var(--bg-surface)' : 'var(--red-soft)',
-              opacity: clearing || total === 0 ? 0.55 : 1,
+              color: clearDisabled ? 'var(--text-4)' : 'var(--red)',
+              borderColor: clearDisabled ? 'var(--border)' : 'color-mix(in srgb, var(--red) 28%, transparent)',
+              background: clearDisabled ? 'var(--bg-surface)' : 'var(--red-soft)',
+              opacity: clearDisabled ? 0.55 : 1,
             }}
           >
             <Trash2 size={14} aria-hidden="true" />
-            Clear
+            {starredOnly ? 'Clear (non-starred only)' : 'Clear'}
           </button>
         }
       />
@@ -1513,16 +1677,24 @@ export default function History() {
         aria-label="Filter history by tool"
         style={{ overflowX: 'auto', flexWrap: 'nowrap', WebkitOverflowScrolling: 'touch' }}
       >
-        {TABS.map((tab) => {
+        {TABS.map((tab, idx) => {
           const isActive = activeTab === tab.key;
           return (
             <button
               key={tab.key}
+              ref={(el) => {
+                if (el) tabRefs.current[tab.key] = el;
+                else delete tabRefs.current[tab.key];
+              }}
+              id={`history-tab-${tab.key}`}
               type="button"
               role="tab"
               aria-selected={isActive}
+              aria-controls="history-tabpanel"
+              tabIndex={isActive ? 0 : -1}
               className={`tab${isActive ? ' active' : ''}`}
               onClick={() => handleTabChange(tab.key)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
               style={{ whiteSpace: 'nowrap', flexShrink: 0, minHeight: 40 }}
             >
               {tab.label}
@@ -1531,121 +1703,130 @@ export default function History() {
         })}
       </div>
 
-      <ErrorMessage
-        message={error}
-        onRetry={fetchHistory}
-        onDismiss={() => setError('')}
-      />
+      <div
+        id="history-tabpanel"
+        role="tabpanel"
+        aria-labelledby={`history-tab-${activeTab}`}
+      >
+        <ErrorMessage
+          message={error}
+          onRetry={fetchHistory}
+          onDismiss={() => setError('')}
+        />
 
-      {/* List */}
-      {loading ? (
-        <LoadingSpinner message="Loading history..." detail="Fetching saved results" />
-      ) : filtered.length === 0 ? (
-        <div className="section" style={{ textAlign: 'center', padding: '3.5rem 1.5rem' }}>
-          <HistoryIcon
-            size={36}
-            aria-hidden="true"
-            style={{ margin: '0 auto 0.875rem', display: 'block', color: 'var(--text-4)' }}
-          />
-          <p style={{ fontSize: '0.925rem', fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.35rem' }}>
-            {search.trim()
-              ? 'No matching items on this page'
-              : starredOnly
-                ? 'No starred items in this view'
-                : 'No saved history yet'}
-          </p>
-          <p style={{ fontSize: '0.825rem', color: 'var(--text-3)' }}>
-            {search.trim()
-              ? 'Try clearing the filter or browsing another page.'
-              : 'Results generated across the workspace will appear here.'}
-          </p>
-        </div>
-      ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
-          {filtered.map((item) => (
-            <HistoryItem
-              key={item._id}
-              item={item}
-              onDelete={handleDelete}
-              onStar={handleStar}
-              onView={handleView}
-              isLoadingDetail={loadingItem === item._id}
-              isStarring={starringIds.has(item._id)}
-            />
-          ))}
-        </div>
-      )}
-
-      {/* Server-side pagination */}
-      {!loading && total > 0 && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: '0.75rem',
-            marginTop: '1.25rem',
-            paddingTop: '1rem',
-            borderTop: '1px solid var(--border-sub)',
-            flexWrap: 'wrap',
-          }}
-        >
-          <p style={{ fontSize: '0.78rem', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
-            Showing {rangeStart}–{rangeEnd} of {total}
-          </p>
-
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => {
-                setLoading(true);
-                setError('');
-                setPage((p) => Math.max(1, p - 1));
-              }}
-              disabled={loading || page <= 1}
-              aria-label="Previous page"
-              style={{ minHeight: 36 }}
-            >
-              <ChevronLeft size={14} aria-hidden="true" />
-              Previous
-            </button>
-
-            <span
-              style={{
-                fontSize: '0.8rem',
-                color: 'var(--text-2)',
-                fontWeight: 600,
-                padding: '0 0.5rem',
-                fontFamily: 'var(--font-mono)',
-              }}
-            >
-              Page {page} of {totalPages}
-            </span>
-
-            <button
-              type="button"
-              className="btn-secondary"
-              onClick={() => {
-                setLoading(true);
-                setError('');
-                setPage((p) => Math.min(totalPages, p + 1));
-              }}
-              disabled={loading || page >= totalPages}
-              aria-label="Next page"
-              style={{ minHeight: 36 }}
-            >
-              Next
-              <ChevronRight size={14} aria-hidden="true" />
-            </button>
+        {/* List */}
+        {loading ? (
+          <LoadingSpinner message="Loading history..." detail="Fetching saved results" />
+        ) : filtered.length === 0 ? (
+          error ? null : (
+            <div className="section" style={{ textAlign: 'center', padding: '3.5rem 1.5rem' }}>
+              <HistoryIcon
+                size={36}
+                aria-hidden="true"
+                style={{ margin: '0 auto 0.875rem', display: 'block', color: 'var(--text-4)' }}
+              />
+              <p style={{ fontSize: '0.925rem', fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.35rem' }}>
+                {search.trim()
+                  ? 'No matching items on this page'
+                  : starredOnly
+                    ? 'No starred items in this view'
+                    : 'No saved history yet'}
+              </p>
+              <p style={{ fontSize: '0.825rem', color: 'var(--text-3)' }}>
+                {search.trim()
+                  ? 'Try clearing the filter or browsing another page.'
+                  : 'Results generated across the workspace will appear here.'}
+              </p>
+            </div>
+          )
+        ) : (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
+            {filtered.map((item) => (
+              <HistoryItem
+                key={item._id}
+                item={item}
+                onDelete={handleDelete}
+                onStar={handleStar}
+                onView={handleView}
+                isLoadingDetail={loadingItem === item._id}
+                isStarring={starringIds.has(item._id)}
+                isDeleting={deletingIds.has(item._id)}
+              />
+            ))}
           </div>
-        </div>
-      )}
+        )}
+
+        {/* Server-side pagination */}
+        {!loading && total > 0 && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              marginTop: '1.25rem',
+              paddingTop: '1rem',
+              borderTop: '1px solid var(--border-sub)',
+              flexWrap: 'wrap',
+            }}
+          >
+            <p style={{ fontSize: '0.78rem', color: 'var(--text-3)', fontFamily: 'var(--font-mono)' }}>
+              Showing {rangeStart}–{rangeEnd} of {total}
+            </p>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setLoading(true);
+                  setError('');
+                  setPage((p) => Math.max(1, p - 1));
+                }}
+                disabled={loading || page <= 1}
+                aria-label="Previous page"
+                style={{ minHeight: 36 }}
+              >
+                <ChevronLeft size={14} aria-hidden="true" />
+                Previous
+              </button>
+
+              <span
+                style={{
+                  fontSize: '0.8rem',
+                  color: 'var(--text-2)',
+                  fontWeight: 600,
+                  padding: '0 0.5rem',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                Page {page} of {totalPages}
+              </span>
+
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setLoading(true);
+                  setError('');
+                  setPage((p) => Math.min(totalPages, p + 1));
+                }}
+                disabled={loading || page >= totalPages}
+                aria-label="Next page"
+                style={{ minHeight: 36 }}
+              >
+                Next
+                <ChevronRight size={14} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
 
       <ResultModal
         key={viewItem?._id || 'none'}
         item={viewItem}
-        onClose={() => setViewItem(null)}
+        onClose={handleCloseModal}
         onToggleStar={handleStar}
         isStarring={viewItem ? starringIds.has(viewItem._id) : false}
       />
@@ -1655,9 +1836,7 @@ export default function History() {
         activeTabLabel={activeTabLabel}
         isAll={activeTab === 'all'}
         clearing={clearing}
-        onCancel={() => {
-          if (!clearing) setConfirmClearOpen(false);
-        }}
+        onCancel={handleCancelClear}
         onConfirm={handleClearConfirm}
       />
     </div>

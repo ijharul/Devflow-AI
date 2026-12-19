@@ -22,9 +22,30 @@ router.post(
   '/analyze',
   protect,
   [
-    body('errorMessage').trim().notEmpty().isLength({ max: 3000 }),
-    body('code').optional().isLength({ max: 8000 }),
-    body('language').optional().trim(),
+    body('errorMessage')
+      .isString()
+      .withMessage('Error message must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('Error message is required')
+      .isLength({ max: 3000 })
+      .withMessage('Error message must be at most 3000 characters'),
+    body('code')
+      .optional({ values: 'null' })
+      .isString()
+      .withMessage('Code must be a string')
+      .bail()
+      .isLength({ max: 8000 })
+      .withMessage('Code must be at most 8000 characters'),
+    body('language')
+      .optional({ values: 'null' })
+      .isString()
+      .withMessage('Language must be a string')
+      .bail()
+      .trim()
+      .isLength({ max: 100 })
+      .withMessage('Language must be at most 100 characters'),
   ],
   handleValidation,
   checkQuota,

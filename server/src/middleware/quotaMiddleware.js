@@ -97,7 +97,7 @@ const createQuotaMiddleware = (cost = 1) => {
         });
       }
 
-      req.quotaCharge = { userId: req.user.id, cost: safeCost, day: today };
+      req.quotaCharge = { userId: req.user.id, cost: safeCost, day: today, refunded: 0 };
       return next();
     } catch (err) {
       console.error('[Quota Middleware] Error:', err.message);
@@ -112,8 +112,11 @@ const checkQuota = createQuotaMiddleware(1);
  * Best-effort atomic refund for a previously charged AI quota reservation on the
  * current UTC day. Never throws; logs warnings on error.
  */
-const refundQuota = async (userId, cost = 1) => {
+const refundQuota = async (userId, cost = 1, day) => {
   if (!userId) return null;
+  if (day !== undefined && day !== null && day !== getUtcDayString()) {
+    return null;
+  }
   const safeCost = Number.isInteger(cost) && cost > 0 ? cost : 1;
   const startOfToday = getStartOfTodayUtc();
 
@@ -150,4 +153,40 @@ const refundQuota = async (userId, cost = 1) => {
   }
 };
 
-module.exports = { checkQuota, createQuotaMiddleware, refundQuota, AI_DAILY_LIMIT };
+/**
+ * Request-scoped idempotent refund wrapper that guards against UTC day rollover
+ * and ensures total refunded quota never exceeds req.quotaCharge.cost.
+ */
+const safeRefund = async (req, amount) => {
+  const charge = req?.quotaCharge;
+  if (!charge || !charge.userId) return null;
+  if (charge.day !== getUtcDayString()) return null;
+
+  const totalCost = Number.isInteger(charge.cost) && charge.cost > 0 ? charge.cost : 1;
+  const alreadyRefunded = Number.isInteger(charge.refunded) && charge.refunded > 0 ? charge.refunded : 0;
+  const remaining = totalCost - alreadyRefunded;
+  if (remaining <= 0) return null;
+
+  let toRefund = remaining;
+  if (amount !== undefined) {
+    if (!Number.isInteger(amount) || amount <= 0) return null;
+    toRefund = Math.min(amount, remaining);
+  }
+
+  charge.refunded = alreadyRefunded + toRefund;
+  try {
+    return await refundQuota(charge.userId, toRefund, charge.day);
+  } catch (err) {
+    console.warn('[Quota Middleware] Failed to safely refund quota:', err.message);
+    return null;
+  }
+};
+
+module.exports = {
+  checkQuota,
+  createQuotaMiddleware,
+  refundQuota,
+  safeRefund,
+  getUtcDayString,
+  AI_DAILY_LIMIT,
+};

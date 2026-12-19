@@ -6,6 +6,8 @@ const {
   checkQuota,
   createQuotaMiddleware,
   refundQuota,
+  safeRefund,
+  getUtcDayString,
   AI_DAILY_LIMIT,
 } = require('../src/middleware/quotaMiddleware');
 
@@ -66,6 +68,8 @@ describe('quotaMiddleware', () => {
     assert.ok(capturedCall);
     assert.ok(req.quotaCharge);
     assert.equal(req.quotaCharge.cost, 1);
+    assert.equal(req.quotaCharge.day, getUtcDayString());
+    assert.equal(req.quotaCharge.refunded, 0);
   });
 
   it('supports createQuotaMiddleware(2) charging cost 2', async () => {
@@ -118,25 +122,62 @@ describe('quotaMiddleware', () => {
     assert.equal(res.body.success, false);
   });
 
-  it('refundQuota calls User.findOneAndUpdate safely and swallows DB errors', async () => {
-    let called = false;
-    User.findOneAndUpdate = async () => {
-      called = true;
+  it('refundQuota calls User.findOneAndUpdate with UTC day filter and $inc, guards day rollover, and swallows DB errors', async () => {
+    const origWarn = console.warn;
+    console.warn = () => {};
+    try {
+      let captured = null;
+      User.findOneAndUpdate = async (filter, update, options) => {
+        captured = { filter, update, options };
+        return { _id: '507f1f77bcf86cd799439011', aiUsageCount: 0 };
+      };
+
+      const userId = '507f1f77bcf86cd799439011';
+      const today = getUtcDayString();
+
+      await refundQuota(userId, 2, today);
+      assert.ok(captured);
+      assert.equal(captured.filter._id, userId);
+      assert.ok(captured.filter.lastAiUsageDate.$gte instanceof Date);
+      assert.equal(captured.filter.aiUsageCount.$gte, 2);
+      assert.deepEqual(captured.update, { $inc: { aiUsageCount: -2 } });
+
+      // Stale UTC day must NOT refund today's quota
+      captured = null;
+      const staleResult = await refundQuota(userId, 1, '1999-01-01');
+      assert.equal(staleResult, null);
+      assert.equal(captured, null);
+
+      User.findOneAndUpdate = async () => {
+        throw new Error('DB temporarily unavailable');
+      };
+      await assert.doesNotReject(() => refundQuota(userId, 2, today));
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
+  it('safeRefund guards day rollover and prevents double-refunding beyond charged cost', async () => {
+    const calls = [];
+    User.findOneAndUpdate = async (_filter, update) => {
+      calls.push(update.$inc.aiUsageCount);
       return { _id: '507f1f77bcf86cd799439011' };
     };
 
+    assert.equal(await safeRefund({}), null);
+    assert.equal(
+      await safeRefund({ quotaCharge: { userId: 'u1', cost: 2, day: '1999-01-01', refunded: 0 } }),
+      null
+    );
+    assert.equal(calls.length, 0);
+
     const req = {
-      user: { id: '507f1f77bcf86cd799439011' },
-      quotaCharge: { userId: '507f1f77bcf86cd799439011', date: new Date().toISOString().split('T')[0], cost: 2 },
+      quotaCharge: { userId: '507f1f77bcf86cd799439011', cost: 2, day: getUtcDayString(), refunded: 0 },
     };
-
-    await refundQuota(req);
-    assert.equal(called, true);
-
-    console.error = () => {};
-    User.findOneAndUpdate = async () => {
-      throw new Error('DB temporarily unavailable');
-    };
-    await assert.doesNotReject(() => refundQuota(req));
+    await safeRefund(req, 1);
+    await safeRefund(req, 5);
+    await safeRefund(req);
+    assert.deepEqual(calls, [-1, -1]);
+    assert.equal(req.quotaCharge.refunded, 2);
   });
 });

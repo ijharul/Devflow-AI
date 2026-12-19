@@ -117,4 +117,58 @@ describe('errorHandler middleware', () => {
     assert.equal(res.statusCode, 500);
     assert.equal(res.body.message, 'Internal server error');
   });
+
+  it('exposes message without stack for 502/503 when err.expose is true', () => {
+    process.env.NODE_ENV = 'production';
+    console.error = () => {};
+
+    const err502 = Object.assign(new Error('AI response was truncated'), { statusCode: 502, expose: true });
+    const res502 = createMockRes();
+    errorHandler(err502, createMockReq(), res502, () => {});
+    assert.equal(res502.statusCode, 502);
+    assert.equal(res502.body.message, 'AI response was truncated');
+    assert.equal('stack' in res502.body, false);
+
+    const err503 = Object.assign(new Error('AI service is temporarily unavailable.'), { statusCode: 503, expose: true });
+    const res503 = createMockRes();
+    errorHandler(err503, createMockReq(), res503, () => {});
+    assert.equal(res503.statusCode, 503);
+    assert.equal(res503.body.message, 'AI service is temporarily unavailable.');
+    assert.equal('stack' in res503.body, false);
+  });
+
+  it('hides unexposed 502 message in production', () => {
+    process.env.NODE_ENV = 'production';
+    console.error = () => {};
+    const err = Object.assign(new Error('Raw upstream gateway trace'), { statusCode: 502 });
+    const res = createMockRes();
+
+    errorHandler(err, createMockReq(), res, () => {});
+
+    assert.equal(res.statusCode, 502);
+    assert.equal(res.body.message, 'Internal server error');
+    assert.equal('stack' in res.body, false);
+  });
+
+  it('returns friendly 409 messages for duplicate email and compound Repo indexes', () => {
+    const repoErr = Object.assign(new Error('E11000 duplicate key error index: user_1_fullName_1'), {
+      code: 11000,
+      keyPattern: { user: 1, fullName: 1 },
+      keyValue: { user: '507f1f77bcf86cd799439011', fullName: 'org/repo' },
+    });
+    const repoRes = createMockRes();
+    errorHandler(repoErr, createMockReq(), repoRes, () => {});
+    assert.equal(repoRes.statusCode, 409);
+    assert.equal(repoRes.body.message, 'This repository is already imported');
+
+    const emailErr = Object.assign(new Error('E11000 duplicate key error'), {
+      code: 11000,
+      keyPattern: { email: 1 },
+      keyValue: { email: 'a@b.com' },
+    });
+    const emailRes = createMockRes();
+    errorHandler(emailErr, createMockReq(), emailRes, () => {});
+    assert.equal(emailRes.statusCode, 409);
+    assert.equal(emailRes.body.message, 'An account with this email already exists');
+  });
 });

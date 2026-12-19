@@ -76,6 +76,8 @@ export default function ResetPassword() {
   const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [errorField, setErrorField] = useState(''); // '' | 'password' | 'confirm'
+  const [isTokenError, setIsTokenError] = useState(false);
   const [success, setSuccess] = useState(false);
 
   const redirectTimerRef = useRef(null);
@@ -97,21 +99,36 @@ export default function ResetPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     if (!trimmedToken) {
       setError('This reset link is missing or invalid.');
+      setErrorField('');
+      setIsTokenError(true);
       return;
     }
     if (password.length < 8) {
       setError('Password must be at least 8 characters.');
+      setErrorField('password');
+      setIsTokenError(false);
+      return;
+    }
+    if (password.length > 72) {
+      setError('Password must be 72 characters or fewer.');
+      setErrorField('password');
+      setIsTokenError(false);
       return;
     }
     if (password !== confirmPassword) {
       setError('Passwords do not match.');
+      setErrorField('confirm');
+      setIsTokenError(false);
       return;
     }
 
     setLoading(true);
     setError('');
+    setErrorField('');
+    setIsTokenError(false);
     try {
       await apiClient.post('/auth/reset-password', { token: trimmedToken, password });
       setSuccess(true);
@@ -120,7 +137,18 @@ export default function ResetPassword() {
         navigate('/login', { replace: true });
       }, 3000);
     } catch (err) {
-      setError(err?.message || 'Failed to reset password. The link may have expired.');
+      const status = err?.status ?? err?.response?.status;
+      const msg = err?.message || 'Failed to reset password. The link may have expired.';
+      const tokenRelated =
+        status !== 429 &&
+        typeof status === 'number' &&
+        status < 500 &&
+        /token|link|expired|invalid|purpose/i.test(msg);
+      setIsTokenError(tokenRelated);
+      setErrorField(
+        status === 400 && !tokenRelated && /password/i.test(msg) ? 'password' : ''
+      );
+      setError(msg);
     } finally {
       setLoading(false);
     }
@@ -231,21 +259,23 @@ export default function ResetPassword() {
         <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {error && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-              <div role="alert" style={errorBannerStyle}>
+              <div id="reset-password-error" role="alert" style={errorBannerStyle}>
                 <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
                 <span>{error}</span>
               </div>
-              <Link
-                to="/login"
-                style={{
-                  fontSize: '0.8rem',
-                  fontWeight: 500,
-                  color: 'var(--accent)',
-                  textDecoration: 'none',
-                }}
-              >
-                Request a new reset link
-              </Link>
+              {isTokenError && (
+                <Link
+                  to="/login"
+                  style={{
+                    fontSize: '0.8rem',
+                    fontWeight: 500,
+                    color: 'var(--accent)',
+                    textDecoration: 'none',
+                  }}
+                >
+                  Request a new reset link
+                </Link>
+              )}
             </div>
           )}
 
@@ -262,16 +292,21 @@ export default function ResetPassword() {
                 onChange={(e) => {
                   setPassword(e.target.value);
                   if (error) setError('');
+                  if (errorField) setErrorField('');
+                  if (isTokenError) setIsTokenError(false);
                 }}
                 placeholder="Minimum 8 characters"
                 autoComplete="new-password"
+                maxLength={72}
                 className="input"
+                aria-invalid={errorField === 'password'}
+                aria-describedby={errorField === 'password' ? 'reset-password-error' : undefined}
                 style={{
                   width: '100%',
                   paddingLeft: '2.35rem',
                   paddingRight: '2.75rem',
+                  borderColor: errorField === 'password' ? 'var(--red)' : undefined,
                 }}
-                required
               />
               <button
                 type="button"
@@ -328,16 +363,21 @@ export default function ResetPassword() {
                 onChange={(e) => {
                   setConfirmPassword(e.target.value);
                   if (error) setError('');
+                  if (errorField) setErrorField('');
+                  if (isTokenError) setIsTokenError(false);
                 }}
                 placeholder="Repeat new password"
                 autoComplete="new-password"
+                maxLength={72}
                 className="input"
+                aria-invalid={errorField === 'confirm'}
+                aria-describedby={errorField === 'confirm' ? 'reset-password-error' : undefined}
                 style={{
                   width: '100%',
                   paddingLeft: '2.35rem',
                   paddingRight: '2.75rem',
+                  borderColor: errorField === 'confirm' ? 'var(--red)' : undefined,
                 }}
-                required
               />
               <button
                 type="button"

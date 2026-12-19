@@ -1,6 +1,7 @@
 import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   MessageSquare,
+  Terminal,
   Send,
   Square,
   RotateCcw,
@@ -9,6 +10,7 @@ import {
   Check,
 } from 'lucide-react';
 import apiClient from '../api/apiClient';
+import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { sanitizeFilename, downloadTextFile } from '../utils/download';
 import { useClipboard } from '../utils/useClipboard';
@@ -16,8 +18,10 @@ import PageHeader from '../components/common/PageHeader';
 import MessageBubble from '../components/Chat/MessageBubble';
 import ErrorMessage from '../components/common/ErrorMessage';
 
-const STORAGE_KEY = 'devflow_chat_thread';
+const STORAGE_KEY_PREFIX = 'devflow_chat_thread';
 const MAX_STORED_MESSAGES = 50;
+const MAX_HISTORY_MESSAGES = 20;
+const MAX_HISTORY_CONTENT_LENGTH = 4000;
 const MAX_INPUT_LENGTH = 2000;
 const MAX_TEXTAREA_HEIGHT = 160;
 const NEAR_BOTTOM_THRESHOLD = 80;
@@ -43,13 +47,13 @@ const createMessageId = () =>
     ? crypto.randomUUID()
     : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 
-const loadStoredMessages = () => {
+const loadStoredMessages = (storageKey) => {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(storageKey);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(storageKey);
       return [];
     }
     const valid = parsed
@@ -67,14 +71,15 @@ const loadStoredMessages = () => {
         id: typeof m.id === 'string' && m.id.trim() ? m.id : createMessageId(),
         role: m.role,
         content: m.content,
+        ...(typeof m.timestamp === 'string' && m.timestamp ? { timestamp: m.timestamp } : {}),
       }));
     if (valid.length !== parsed.length && valid.length === 0) {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(storageKey);
     }
     return valid;
   } catch {
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(storageKey);
     } catch {
       // Ignore storage access errors
     }
@@ -88,20 +93,54 @@ const formatThreadMarkdown = (items) =>
     .join('\n\n---\n\n');
 
 export default function Chat() {
+  const { user } = useAuth();
   const toast = useToast();
   const { copied, copy } = useClipboard(2000);
 
-  const [messages, setMessages] = useState(loadStoredMessages);
+  const storageKey = `${STORAGE_KEY_PREFIX}:${user?.id || user?._id || 'anon'}`;
+
+  const [thread, setThread] = useState(() => ({
+    key: storageKey,
+    items: loadStoredMessages(storageKey),
+  }));
+  const [prevStorageKey, setPrevStorageKey] = useState(storageKey);
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [failedPrompt, setFailedPrompt] = useState('');
+
+  if (storageKey !== prevStorageKey) {
+    setPrevStorageKey(storageKey);
+    setThread({ key: storageKey, items: loadStoredMessages(storageKey) });
+    setInput('');
+    setLoading(false);
+    setError('');
+    setFailedPrompt('');
+  }
+
+  const messages = useMemo(
+    () => (thread.key === storageKey ? thread.items : []),
+    [thread, storageKey]
+  );
+
+  const setMessages = useCallback(
+    (updater) => {
+      setThread((prev) => {
+        if (prev.key !== storageKey) return prev;
+        const nextItems = typeof updater === 'function' ? updater(prev.items) : updater;
+        return { key: storageKey, items: nextItems };
+      });
+    },
+    [storageKey]
+  );
 
   const scrollContainerRef = useRef(null);
   const bottomRef = useRef(null);
   const inputRef = useRef(null);
   const stickToBottomRef = useRef(true);
   const abortRef = useRef(null);
+  const inFlightRef = useRef(false);
+  const pendingMsgRef = useRef(null);
   const requestSeqRef = useRef(0);
   const mountedRef = useRef(true);
 
@@ -110,27 +149,42 @@ export default function Chat() {
     [messages]
   );
 
-  // Persist conversation thread (excluding the welcome message)
+  // Persist conversation thread per user (excluding the welcome message)
   useEffect(() => {
+    if (thread.key !== storageKey) return;
     try {
-      if (messages.length === 0) {
-        localStorage.removeItem(STORAGE_KEY);
+      if (thread.items.length === 0) {
+        localStorage.removeItem(storageKey);
       } else {
         localStorage.setItem(
-          STORAGE_KEY,
-          JSON.stringify(messages.slice(-MAX_STORED_MESSAGES))
+          storageKey,
+          JSON.stringify(thread.items.slice(-MAX_STORED_MESSAGES))
         );
       }
     } catch {
       // Ignore storage quota errors
     }
-  }, [messages]);
+  }, [thread, storageKey]);
+
+  // Cancel any in-flight request when the active user key changes
+  useEffect(() => {
+    stickToBottomRef.current = true;
+    return () => {
+      requestSeqRef.current += 1;
+      inFlightRef.current = false;
+      pendingMsgRef.current = null;
+      abortRef.current?.abort();
+      abortRef.current = null;
+    };
+  }, [storageKey]);
 
   // Abort any in-flight request on unmount
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      inFlightRef.current = false;
+      pendingMsgRef.current = null;
       abortRef.current?.abort();
       abortRef.current = null;
     };
@@ -147,7 +201,14 @@ export default function Chat() {
   // Smart near-bottom autoscroll on new messages or loading state change
   useEffect(() => {
     if (!stickToBottomRef.current) return;
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    const prefersReduced =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    bottomRef.current?.scrollIntoView({
+      behavior: prefersReduced ? 'auto' : 'smooth',
+      block: 'end',
+    });
   }, [messages, loading]);
 
   const handleScroll = useCallback(() => {
@@ -158,20 +219,27 @@ export default function Chat() {
   }, []);
 
   const stopGeneration = useCallback(() => {
-    if (!loading) return;
+    if (!inFlightRef.current && !loading) return;
     requestSeqRef.current += 1;
+    inFlightRef.current = false;
     abortRef.current?.abort();
     abortRef.current = null;
+    const pending = pendingMsgRef.current;
+    pendingMsgRef.current = null;
+    if (pending) {
+      setMessages((prev) => prev.filter((m) => m.id !== pending.id));
+      setInput((prev) => (prev.trim() ? prev : pending.text));
+    }
     setLoading(false);
     toast.info('Response stopped');
     inputRef.current?.focus();
-  }, [loading, toast]);
+  }, [loading, setMessages, toast]);
 
   const sendMessage = useCallback(
     async (overrideText) => {
       const raw = typeof overrideText === 'string' ? overrideText : input;
       const trimmed = raw.trim();
-      if (!trimmed || loading) return;
+      if (!trimmed || inFlightRef.current || loading) return;
       if (trimmed.length > MAX_INPUT_LENGTH) {
         setError(`Message exceeds the ${MAX_INPUT_LENGTH.toLocaleString()} character limit.`);
         return;
@@ -179,17 +247,28 @@ export default function Chat() {
 
       // Build history strictly from real messages (never including WELCOME_MESSAGE)
       const historyPayload = messages
-        .slice(-10)
-        .map(({ role, content }) => ({ role, content }));
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant'))
+        .slice(-MAX_HISTORY_MESSAGES)
+        .map(({ role, content }) => ({
+          role,
+          content: (typeof content === 'string' ? content : String(content ?? '')).slice(
+            0,
+            MAX_HISTORY_CONTENT_LENGTH
+          ),
+        }))
+        .filter((m) => m.content.trim().length > 0);
 
       const userMsg = {
         id: createMessageId(),
         role: 'user',
         content: trimmed,
+        timestamp: new Date().toISOString(),
       };
 
       const seq = requestSeqRef.current + 1;
       requestSeqRef.current = seq;
+      inFlightRef.current = true;
+      pendingMsgRef.current = { id: userMsg.id, text: trimmed };
 
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -219,9 +298,15 @@ export default function Chat() {
           throw new Error('Assistant returned an empty response. Please try again.');
         }
 
+        pendingMsgRef.current = null;
         setMessages((prev) => [
           ...prev,
-          { id: createMessageId(), role: 'assistant', content: reply },
+          {
+            id: createMessageId(),
+            role: 'assistant',
+            content: reply,
+            timestamp: new Date().toISOString(),
+          },
         ]);
       } catch (err) {
         if (!mountedRef.current || requestSeqRef.current !== seq) return;
@@ -233,6 +318,7 @@ export default function Chat() {
           err?.code === 'ERR_CANCELED';
 
         // Remove the unanswered optimistic user message and preserve draft
+        pendingMsgRef.current = null;
         setMessages((prev) => prev.filter((m) => m.id !== userMsg.id));
         setInput((prev) => (prev.trim() ? prev : trimmed));
 
@@ -243,22 +329,26 @@ export default function Chat() {
       } finally {
         if (mountedRef.current && requestSeqRef.current === seq) {
           abortRef.current = null;
+          inFlightRef.current = false;
+          pendingMsgRef.current = null;
           setLoading(false);
           inputRef.current?.focus();
         }
       }
     },
-    [input, loading, messages]
+    [input, loading, messages, setMessages]
   );
 
   const handleRetry = useCallback(() => {
-    const promptToRetry = failedPrompt || input.trim();
-    if (!promptToRetry || loading) return;
+    const promptToRetry = input.trim() || failedPrompt;
+    if (!promptToRetry || inFlightRef.current || loading) return;
     sendMessage(promptToRetry);
   }, [failedPrompt, input, loading, sendMessage]);
 
   const handleClear = useCallback(() => {
     requestSeqRef.current += 1;
+    inFlightRef.current = false;
+    pendingMsgRef.current = null;
     abortRef.current?.abort();
     abortRef.current = null;
 
@@ -270,7 +360,7 @@ export default function Chat() {
     stickToBottomRef.current = true;
 
     try {
-      localStorage.removeItem(STORAGE_KEY);
+      localStorage.removeItem(storageKey);
     } catch {
       // Ignore storage errors
     }
@@ -280,7 +370,7 @@ export default function Chat() {
       inputRef.current.focus();
     }
     toast.info('Conversation cleared');
-  }, [toast]);
+  }, [setMessages, storageKey, toast]);
 
   const handleCopyThread = useCallback(async () => {
     if (messages.length === 0) return;
@@ -298,6 +388,23 @@ export default function Chat() {
     downloadTextFile(markdownTranscript, filename, 'text/markdown;charset=utf-8');
     toast.success(`Exported ${filename}`);
   }, [markdownTranscript, messages.length, toast]);
+
+  const handlePaste = useCallback(
+    (e) => {
+      const pasted = e.clipboardData?.getData('text') || '';
+      if (!pasted) return;
+      const target = e.currentTarget;
+      const start = target.selectionStart ?? input.length;
+      const end = target.selectionEnd ?? input.length;
+      const nextLength = input.length - (end - start) + pasted.length;
+      if (nextLength > MAX_INPUT_LENGTH) {
+        toast.warning(
+          `Message was truncated to ${MAX_INPUT_LENGTH.toLocaleString()} characters.`
+        );
+      }
+    },
+    [input.length, toast]
+  );
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -318,8 +425,8 @@ export default function Chat() {
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        maxHeight: 'calc(100dvh - 54px)',
-        minHeight: 0,
+        minHeight: 520,
+        maxHeight: 'calc(100dvh - var(--topbar-height))',
       }}
     >
       <div style={{ flexShrink: 0 }}>
@@ -377,7 +484,7 @@ export default function Chat() {
         className="card"
         style={{
           flex: 1,
-          minHeight: 0,
+          minHeight: 200,
           overflowY: 'auto',
           background: 'var(--bg-surface)',
           border: '1px solid var(--border)',
@@ -386,7 +493,7 @@ export default function Chat() {
           display: 'flex',
           flexDirection: 'column',
           gap: '1rem',
-          marginBottom: '0.75rem',
+          marginBottom: error && messages.length > 0 && !loading ? 0 : '0.75rem',
         }}
       >
         <MessageBubble key={WELCOME_MESSAGE.id} message={WELCOME_MESSAGE} />
@@ -395,60 +502,60 @@ export default function Chat() {
           <MessageBubble key={msg.id} message={msg} />
         ))}
 
-        {loading && (
-          <div
-            role="status"
-            aria-live="polite"
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '0.75rem',
-            }}
-          >
-            <div
-              style={{
-                width: 30,
-                height: 30,
-                borderRadius: 'var(--radius-sm)',
-                background: 'var(--bg-muted)',
-                border: '1px solid var(--border)',
-                color: 'var(--text-2)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                fontFamily: 'var(--font-mono)',
-                fontSize: '0.625rem',
-                fontWeight: 600,
-                flexShrink: 0,
-              }}
-            >
-              EA
-            </div>
-            <div
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.625rem',
-                padding: '0.625rem 0.875rem',
-                background: 'var(--bg-muted)',
-                border: '1px solid var(--border-sub)',
-                borderRadius: 'var(--radius)',
-                color: 'var(--text-2)',
-                fontSize: '0.8125rem',
-              }}
-            >
-              <span className="spinner spinner-sm" aria-hidden="true" />
-              <span>Drafting response...</span>
-            </div>
-          </div>
-        )}
-
         <div ref={bottomRef} />
       </div>
 
+      {loading && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            flexShrink: 0,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            marginBottom: error ? 0 : '0.75rem',
+          }}
+        >
+          <div
+            aria-hidden="true"
+            style={{
+              width: 30,
+              height: 30,
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--accent-soft)',
+              border: '1px solid var(--accent-border)',
+              color: 'var(--accent)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              flexShrink: 0,
+            }}
+          >
+            <Terminal size={14} strokeWidth={2} />
+          </div>
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.625rem',
+              padding: '0.625rem 0.875rem',
+              background: 'var(--bg-muted)',
+              border: '1px solid var(--border-sub)',
+              borderRadius: 'var(--radius)',
+              color: 'var(--text-2)',
+              fontSize: '0.8125rem',
+            }}
+          >
+            <span className="spinner spinner-sm" aria-hidden="true" />
+            <span>Drafting response...</span>
+          </div>
+        </div>
+      )}
+
       {/* Prompt suggestions (shown before the first user message) */}
       {messages.length === 0 && (
-        <div style={{ marginBottom: '0.75rem', flexShrink: 0 }}>
+        <div style={{ marginBottom: error && !loading ? 0 : '0.75rem', flexShrink: 0 }}>
           <p
             style={{
               fontFamily: 'var(--font-mono)',
@@ -484,10 +591,10 @@ export default function Chat() {
       )}
 
       {error && (
-        <div style={{ flexShrink: 0, marginBottom: '0.625rem' }}>
+        <div style={{ flexShrink: 0, marginBottom: '0.75rem' }}>
           <ErrorMessage
             message={error}
-            onRetry={failedPrompt || input.trim() ? handleRetry : undefined}
+            onRetry={input.trim() || failedPrompt ? handleRetry : undefined}
             onDismiss={() => setError('')}
           />
         </div>
@@ -515,6 +622,7 @@ export default function Chat() {
             aria-label="Message"
             value={input}
             onChange={(e) => setInput(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={handleKeyDown}
             maxLength={MAX_INPUT_LENGTH}
             rows={1}
@@ -589,6 +697,9 @@ export default function Chat() {
           <span
             style={{
               fontFamily: 'var(--font-mono)',
+              whiteSpace: 'nowrap',
+              flexShrink: 0,
+              fontVariantNumeric: 'tabular-nums',
               color:
                 input.length >= MAX_INPUT_LENGTH
                   ? 'var(--red)'

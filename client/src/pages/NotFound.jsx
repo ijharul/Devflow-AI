@@ -1,24 +1,27 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft, History } from 'lucide-react';
+import { ArrowLeft, History, LogIn, UserPlus } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 
 export default function NotFound() {
+  const { user, token } = useAuth();
+  const isAuthenticated = Boolean(user && token);
+
   return (
-    <section
+    <main
       style={{
-        minHeight: 'calc(100vh - 10rem)',
+        minHeight: '100dvh',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        padding: '2rem 1rem',
+        padding: 'clamp(1rem, 4vw, 2rem) clamp(0.75rem, 4vw, 1rem)',
+        background: 'var(--bg)',
+        color: 'var(--text-1)',
       }}
     >
       <div
         className="card"
         style={{
-          background: 'var(--bg-surface)',
-          border: '1px solid var(--border)',
-          borderRadius: 'var(--radius-xl)',
-          padding: '2.5rem 2.25rem',
+          padding: 'clamp(1.25rem, 5vw, 2.5rem) clamp(1.25rem, 5vw, 2.25rem)',
           width: '100%',
           maxWidth: 520,
         }}
@@ -61,43 +64,83 @@ export default function NotFound() {
             marginBottom: '1.75rem',
           }}
         >
-          The address you opened does not match any workspace view or may have been moved. Return to the overview or browse your saved runs.
+          {isAuthenticated
+            ? 'The address you opened does not match any workspace view or may have been moved. Return to the overview or browse your saved runs.'
+            : 'The address you opened does not match any workspace view or may have been moved. Sign in to access your workspace or create a new account.'}
         </p>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
-          <Link
-            to="/"
-            className="btn-primary"
-            style={{
-              textDecoration: 'none',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.45rem',
-              padding: '0.625rem 1.1rem',
-              fontSize: '0.875rem',
-            }}
-          >
-            <ArrowLeft size={15} aria-hidden="true" />
-            <span>Back to overview</span>
-          </Link>
+          {isAuthenticated ? (
+            <>
+              <Link
+                to="/"
+                className="btn-primary"
+                style={{
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  padding: '0.625rem 1.1rem',
+                  fontSize: '0.875rem',
+                }}
+              >
+                <ArrowLeft size={15} aria-hidden="true" />
+                <span>Back to overview</span>
+              </Link>
 
-          <Link
-            to="/history"
-            className="btn-secondary"
-            style={{
-              textDecoration: 'none',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '0.45rem',
-              padding: '0.625rem 1.1rem',
-              fontSize: '0.875rem',
-            }}
-          >
-            <History size={15} aria-hidden="true" />
-            <span>Open history</span>
-          </Link>
+              <Link
+                to="/history"
+                className="btn-secondary"
+                style={{
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  padding: '0.625rem 1.1rem',
+                  fontSize: '0.875rem',
+                }}
+              >
+                <History size={15} aria-hidden="true" />
+                <span>Open history</span>
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link
+                to="/login"
+                className="btn-primary"
+                style={{
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  padding: '0.625rem 1.1rem',
+                  fontSize: '0.875rem',
+                }}
+              >
+                <LogIn size={15} aria-hidden="true" />
+                <span>Go to sign in</span>
+              </Link>
+
+              <Link
+                to="/register"
+                className="btn-secondary"
+                style={{
+                  textDecoration: 'none',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.45rem',
+                  padding: '0.625rem 1.1rem',
+                  fontSize: '0.875rem',
+                }}
+              >
+                <UserPlus size={15} aria-hidden="true" />
+                <span>Create account</span>
+              </Link>
+            </>
+          )}
         </div>
       </div>
-    </section>
+    </main>
   );
 }

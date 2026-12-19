@@ -17,6 +17,34 @@ const apiClient = axios.create({
 
 /* ── In-memory GET cache (TTL + insertion-order FIFO) ───────── */
 const cache = new Map();
+let cacheEpoch = 0;
+let invalidationSeq = 0;
+const invalidatedPrefixes = new Map();
+const MAX_INVALIDATION_AGE = 120_000;
+
+function normalizeCachePrefix(value = '') {
+  return String(value || '').trim().replace(/^\/+/, '');
+}
+
+function pruneInvalidatedPrefixes(now) {
+  if (invalidatedPrefixes.size <= 100) return;
+  for (const [prefix, entry] of invalidatedPrefixes.entries()) {
+    if (now - entry.ts > MAX_INVALIDATION_AGE) {
+      invalidatedPrefixes.delete(prefix);
+    }
+  }
+}
+
+function isStaleCacheWrite(key, reqEpoch, reqSeq) {
+  if (reqEpoch !== cacheEpoch) return true;
+  const normalizedKey = normalizeCachePrefix(key);
+  for (const [prefix, entry] of invalidatedPrefixes.entries()) {
+    if (entry.seq > reqSeq && normalizedKey.startsWith(prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 function serializeParams(params) {
   if (!params) return '';
@@ -73,15 +101,57 @@ function setCache(key, data) {
 }
 
 export function invalidateCache(urlPrefix = '') {
+  const prefix = normalizeCachePrefix(urlPrefix);
+  if (!prefix) {
+    clearCache();
+    return;
+  }
+  const now = Date.now();
+  pruneInvalidatedPrefixes(now);
+  invalidatedPrefixes.set(prefix, { seq: ++invalidationSeq, ts: now });
   for (const key of cache.keys()) {
-    if (key.startsWith(urlPrefix)) {
+    if (normalizeCachePrefix(key).startsWith(prefix)) {
       cache.delete(key);
     }
   }
 }
 
 export function clearCache() {
+  cacheEpoch += 1;
+  invalidatedPrefixes.clear();
   cache.clear();
+}
+
+let unauthorizedHandler = null;
+let unauthorizedFired = false;
+
+export function setUnauthorizedHandler(fn) {
+  unauthorizedHandler = typeof fn === 'function' ? fn : null;
+  if (!unauthorizedHandler) {
+    unauthorizedFired = false;
+  }
+}
+
+export function resetUnauthorizedState() {
+  unauthorizedFired = false;
+}
+
+export function clearChatThreadKeys() {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const keysToRemove = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('devflow_chat_thread')) {
+        keysToRemove.push(key);
+      }
+    }
+    for (const key of keysToRemove) {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
 }
 
 function safeGetToken() {
@@ -101,31 +171,75 @@ function safeClearSession() {
   } catch {
     // Ignore storage errors in restricted environments
   }
+  clearChatThreadKeys();
+}
+
+function isNonEmptyAuthValue(value) {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (/^bearer$/i.test(trimmed)) return false;
+  return true;
 }
 
 function hasAuthorizationHeader(headers) {
   if (!headers) return false;
-  if (typeof headers.has === 'function') {
-    return headers.has('Authorization') || headers.has('authorization');
+  if (typeof headers.get === 'function') {
+    const val = headers.get('Authorization') ?? headers.get('authorization');
+    return isNonEmptyAuthValue(val);
   }
   return Object.keys(headers).some(
-    (key) => key.toLowerCase() === 'authorization' && headers[key] !== undefined && headers[key] !== null
+    (key) => key.toLowerCase() === 'authorization' && isNonEmptyAuthValue(headers[key])
   );
 }
 
+function normalizePathname(pathname = '') {
+  if (!pathname) return '';
+  const trimmed = String(pathname).trim();
+  if (!trimmed) return '';
+  if (trimmed === '/') return '/';
+  return trimmed.replace(/\/+$/, '') || '/';
+}
+
 function isExemptLocation(pathname) {
-  if (!pathname) return false;
-  if (EXEMPT_PATH_EXACT.has(pathname)) return true;
-  return pathname.startsWith('/reset-password/');
+  const normalized = normalizePathname(pathname);
+  if (!normalized) return false;
+  if (EXEMPT_PATH_EXACT.has(normalized)) return true;
+  return normalized.startsWith('/reset-password/');
 }
 
 function isExemptRequestUrl(url) {
-  if (!url) return false;
-  return EXEMPT_REQUEST_PATHS.some((path) => url.includes(path));
+  if (!url || typeof url !== 'string') return false;
+  let pathname = '';
+  try {
+    const parsed = new URL(url, 'http://placeholder');
+    pathname = parsed.pathname || '';
+  } catch {
+    pathname = url.split(/[?#]/, 1)[0] || '';
+  }
+  pathname = normalizePathname(pathname);
+  if (pathname.startsWith('/api/')) {
+    pathname = pathname.slice(4);
+  }
+  return EXEMPT_REQUEST_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
+}
+
+function extractFirstFieldError(data) {
+  const first = Array.isArray(data?.errors) ? data.errors[0] : null;
+  if (typeof first === 'string' && first.trim()) return first.trim();
+  if (first && typeof first === 'object') {
+    const msg = first.msg || first.message;
+    if (typeof msg === 'string' && msg.trim()) return msg.trim();
+  }
+  return '';
 }
 
 /* ── Request interceptor ────────────────────────────────────── */
 apiClient.interceptors.request.use((config) => {
+  if (config._cacheEpoch === undefined) {
+    config._cacheEpoch = cacheEpoch;
+    config._cacheSeq = invalidationSeq;
+  }
   const token = safeGetToken();
   if (token && !hasAuthorizationHeader(config.headers)) {
     if (config.headers && typeof config.headers.set === 'function') {
@@ -142,39 +256,60 @@ apiClient.interceptors.response.use(
   (res) => {
     const method = (res.config?.method || 'get').toLowerCase();
     if (method === 'get' && res.config?.cache !== false) {
-      setCache(cacheKey(res.config.url, res.config.params), res);
+      const key = cacheKey(res.config.url, res.config.params);
+      const reqEpoch = res.config?._cacheEpoch;
+      const reqSeq = res.config?._cacheSeq ?? 0;
+      if (reqEpoch === undefined || !isStaleCacheWrite(key, reqEpoch, reqSeq)) {
+        setCache(key, res);
+      }
     }
     return res;
   },
   (err) => {
-    const status = err.response?.status;
-    const data = err.response?.data;
+    const status = err?.response?.status;
+    const data = err?.response?.data;
+    const rawMessage = typeof data?.message === 'string' ? data.message.trim() : '';
+    const firstFieldError = extractFirstFieldError(data);
     const message =
-      data?.message ||
-      data?.errors?.[0]?.msg ||
-      data?.errors?.[0]?.message ||
-      data?.error ||
-      err.message ||
+      (rawMessage === 'Validation failed' && firstFieldError) ||
+      rawMessage ||
+      firstFieldError ||
+      (typeof data?.error === 'string' ? data.error.trim() : '') ||
+      err?.message ||
       'Something went wrong';
 
+    const apiError = new Error(message);
+    if (err?.name) apiError.name = err.name;
+    apiError.status = status;
+    apiError.code = data?.code || err?.code;
+    apiError.data = data;
+    apiError.details = data?.errors || data?.details;
+    apiError.response = err?.response;
+
     if (status === 401) {
-      safeClearSession();
-      clearCache();
-      if (typeof window !== 'undefined') {
-        const pathname = window.location.pathname;
-        const reqUrl = err.config?.url || '';
-        if (!isExemptLocation(pathname) && !isExemptRequestUrl(reqUrl)) {
-          window.location.href = '/login';
+      const reqUrl = err?.config?.url || '';
+      const exemptReq = isExemptRequestUrl(reqUrl);
+      const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
+      const exemptLoc = isExemptLocation(pathname);
+      if (!exemptReq) {
+        const hadToken = Boolean(safeGetToken());
+        safeClearSession();
+        clearCache();
+        if (!exemptLoc && !unauthorizedFired) {
+          if (typeof unauthorizedHandler === 'function') {
+            unauthorizedFired = true;
+            try {
+              unauthorizedHandler(apiError);
+            } catch {
+              // Preserve apiError rejection even if handler throws
+            }
+          } else if (typeof window !== 'undefined' && hadToken) {
+            unauthorizedFired = true;
+            window.location.href = '/login';
+          }
         }
       }
     }
-
-    const apiError = new Error(message);
-    apiError.status = status;
-    apiError.code = data?.code || err.code;
-    apiError.data = data;
-    apiError.details = data?.errors || data?.details;
-    apiError.response = err.response;
 
     return Promise.reject(apiError);
   }
@@ -183,12 +318,17 @@ apiClient.interceptors.response.use(
 /* ── Short-circuit GET cache wrapper ────────────────────────── */
 const _get = apiClient.get.bind(apiClient);
 apiClient.get = (url, config = {}) => {
-  if (config.cache !== false) {
-    const key = cacheKey(url, config.params);
+  const cfg = config || {};
+  if (cfg.cache !== false) {
+    const key = cacheKey(url, cfg.params);
     const cached = getCache(key);
     if (cached) return Promise.resolve(cached);
   }
-  return _get(url, config);
+  return _get(url, {
+    ...cfg,
+    _cacheEpoch: cfg._cacheEpoch ?? cacheEpoch,
+    _cacheSeq: cfg._cacheSeq ?? invalidationSeq,
+  });
 };
 
 export default apiClient;

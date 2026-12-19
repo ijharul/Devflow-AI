@@ -12,18 +12,13 @@ import {
 import apiClient from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
 import { sanitizeFilename, downloadTextFile } from '../utils/download';
+import { sanitizeSvgElement } from '../utils/svgSanitizer';
 import { useClipboard } from '../utils/useClipboard';
 import PageHeader from '../components/common/PageHeader';
 import PromptInput from '../components/SystemDesign/PromptInput';
 import DiagramOutput from '../components/SystemDesign/DiagramOutput';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import ErrorMessage from '../components/common/ErrorMessage';
-
-const FORBIDDEN_SVG_TAGS =
-  'script, iframe, object, embed, link, meta, base, form, input, button, textarea, select, audio, video, animate, animateMotion, animateTransform, set';
-const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'poster', 'data']);
-const DANGEROUS_URI_RE = /^(?:javascript|vbscript):|^data:(?:text\/html|image\/svg\+xml)/i;
-const DANGEROUS_CSS_RE = /@import|expression\s*\(|javascript:|vbscript:|behavior\s*:/i;
 
 function formatValue(value) {
   if (value === null || value === undefined) return '';
@@ -52,64 +47,26 @@ function humanizeKey(key) {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
-function stripUnsafeAttrs(el) {
-  const attrs = Array.from(el.attributes || []);
-  for (const attr of attrs) {
-    const name = attr.name.toLowerCase();
-    if (name.startsWith('on')) {
-      el.removeAttribute(attr.name);
-      continue;
-    }
-    if (URL_ATTRS.has(name)) {
-      let normalized = '';
-      for (let i = 0; i < attr.value.length; i += 1) {
-        const ch = attr.value[i];
-        const code = attr.value.charCodeAt(i);
-        if (code > 0x1f && code !== 0x7f && !/\s/.test(ch)) {
-          normalized += ch;
-        }
-      }
-      if (DANGEROUS_URI_RE.test(normalized)) {
-        el.removeAttribute(attr.name);
-      }
-      continue;
-    }
-    if (name === 'style' && DANGEROUS_CSS_RE.test(attr.value)) {
-      el.removeAttribute(attr.name);
-    }
-  }
-}
-
 function getSanitizedDiagramSvg(containerEl) {
-  const root = containerEl || document;
-  const svgEl =
-    root.querySelector('.mermaid-container svg') ||
-    document.querySelector('.mermaid-container svg');
+  if (!containerEl) return '';
+  const svgEl = containerEl.querySelector('.mermaid-container svg');
   if (!svgEl) return '';
 
-  const clone = svgEl.cloneNode(true);
-  clone.querySelectorAll(FORBIDDEN_SVG_TAGS).forEach((node) => node.remove());
-  clone.querySelectorAll('style').forEach((styleNode) => {
-    if (DANGEROUS_CSS_RE.test(styleNode.textContent || '')) {
-      styleNode.remove();
-    }
-  });
+  const sanitized = sanitizeSvgElement(svgEl.cloneNode(true));
+  if (!sanitized) return '';
 
-  stripUnsafeAttrs(clone);
-  clone.querySelectorAll('*').forEach(stripUnsafeAttrs);
-
-  if (!clone.getAttribute('xmlns')) {
-    clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  if (!sanitized.getAttribute('xmlns')) {
+    sanitized.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
   }
-  clone.style.maxWidth = '100%';
-  clone.style.height = 'auto';
-  clone.style.display = 'block';
-  clone.style.margin = '0 auto';
+  sanitized.style.maxWidth = '100%';
+  sanitized.style.height = 'auto';
+  sanitized.style.display = 'block';
+  sanitized.style.margin = '0 auto';
 
   try {
-    return new XMLSerializer().serializeToString(clone);
+    return new XMLSerializer().serializeToString(sanitized);
   } catch {
-    return clone.outerHTML || '';
+    return sanitized.outerHTML || '';
   }
 }
 
@@ -172,7 +129,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     day: 'numeric',
   });
   const isDarkTheme = document.documentElement.dataset.theme === 'dark';
-  const diagramBg = isDarkTheme ? '#1C1B19' : '#FBFBF9';
+  const diagramBg = isDarkTheme ? '#262B33' : '#FFFFFF';
 
   const detectedStackHtml =
     Array.isArray(data.detectedStack) && data.detectedStack.length > 0
@@ -215,10 +172,13 @@ function buildReportHtml(data, promptText, diagramSvg) {
           .join('')}</div>`
       : '';
 
+  const mermaidDiagram =
+    typeof data.mermaidDiagram === 'string' ? data.mermaidDiagram.trim() : '';
+
   const diagramHtml = diagramSvg
     ? `<div class="diagram-svg-frame" style="background:${diagramBg}">${diagramSvg}</div>`
-    : data.mermaidDiagram
-      ? `<pre><code>${escapeHtml(data.mermaidDiagram)}</code></pre>`
+    : mermaidDiagram
+      ? `<pre><code>${escapeHtml(mermaidDiagram)}</code></pre>`
       : '';
 
   const sections = [
@@ -243,6 +203,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline';" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>${escapeHtml(title)} — Architecture Specification</title>
   <style>
@@ -263,6 +224,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      flex-wrap: wrap;
       gap: 1rem;
       padding: 0.75rem 1rem;
       margin-bottom: 1.75rem;
@@ -272,7 +234,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     }
     .print-note {
       font-size: 0.8125rem;
-      color: #4A4945;
+      color: #5A616B;
     }
     .print-btn {
       appearance: none;
@@ -309,12 +271,12 @@ function buildReportHtml(data, promptText, diagramSvg) {
     .overview {
       margin: 0;
       font-size: 0.95rem;
-      color: #3E3D39;
+      color: #3A3F47;
     }
     .meta {
       margin-top: 0.65rem;
       font-size: 0.75rem;
-      color: #6E6C66;
+      color: #5A616B;
     }
     section {
       margin: 1.25rem 0;
@@ -335,7 +297,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     .prose {
       margin: 0;
       font-size: 0.875rem;
-      color: #2B2A27;
+      color: #3A3F47;
       white-space: pre-wrap;
     }
     .comp-grid {
@@ -372,7 +334,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     .comp-desc {
       margin: 0;
       font-size: 0.8rem;
-      color: #4A4945;
+      color: #3A3F47;
     }
     .comp-tech {
       display: inline-block;
@@ -388,7 +350,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     .comp-meta, .kv-row {
       margin-top: 0.35rem;
       font-size: 0.8rem;
-      color: #3E3D39;
+      color: #3A3F47;
     }
     .kv-key {
       font-weight: 600;
@@ -405,7 +367,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.08em;
-      color: #6E6C66;
+      color: #5A616B;
       margin-bottom: 0.35rem;
     }
     .chip-wrap {
@@ -430,7 +392,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     li {
       margin-bottom: 0.4rem;
       font-size: 0.85rem;
-      color: #2B2A27;
+      color: #3A3F47;
     }
     li:last-child {
       margin-bottom: 0;
@@ -482,7 +444,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
         display: none !important;
       }
       section {
-        border-color: #D8D4CC;
+        border-color: #E1E4E8;
       }
     }
   </style>
@@ -572,8 +534,10 @@ function buildMarkdown(data, promptText) {
     }
   }
 
-  if (data.mermaidDiagram) {
-    parts.push('', '## Architecture Diagram', '', '```mermaid', data.mermaidDiagram.trim(), '```');
+  const mermaidDiagram =
+    typeof data.mermaidDiagram === 'string' ? data.mermaidDiagram.trim() : '';
+  if (mermaidDiagram) {
+    parts.push('', '## Architecture Diagram', '', '```mermaid', mermaidDiagram, '```');
   }
 
   return `${parts.join('\n')}\n`;
@@ -597,16 +561,23 @@ export default function SystemDesign() {
   const abortControllerRef = useRef(null);
   const mountedRef = useRef(true);
   const outputRef = useRef(null);
+  const printTimerRef = useRef(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       abortControllerRef.current?.abort();
+      if (printTimerRef.current !== null) {
+        window.clearTimeout(printTimerRef.current);
+        printTimerRef.current = null;
+      }
     };
   }, []);
 
-  const hasDiagram = Boolean(result?.mermaidDiagram && result.mermaidDiagram.trim());
+  const mermaidDiagram =
+    typeof result?.mermaidDiagram === 'string' ? result.mermaidDiagram.trim() : '';
+  const hasDiagram = Boolean(mermaidDiagram);
 
   const handleGenerate = async () => {
     const trimmedPrompt = prompt.trim();
@@ -655,60 +626,117 @@ export default function SystemDesign() {
 
   const handleExportPDF = () => {
     if (!result) return;
+    if (printTimerRef.current !== null) {
+      window.clearTimeout(printTimerRef.current);
+      printTimerRef.current = null;
+    }
+
     const win = window.open('', '_blank');
     if (!win) {
       toast.error('Pop-up blocked. Please allow pop-ups to export a PDF report.');
       return;
     }
-    win.opener = null;
-
-    const diagramSvg = getSanitizedDiagramSvg(outputRef.current);
-    const html = buildReportHtml(result, generatedPrompt || prompt.trim(), diagramSvg);
-
-    win.document.open();
-    win.document.write(html);
-    win.document.close();
-
-    const printBtn = win.document.getElementById('print-report-btn');
-    if (printBtn) {
-      printBtn.addEventListener('click', () => {
-        win.focus();
-        win.print();
-      });
+    try {
+      win.opener = null;
+    } catch {
+      // Ignore environments where opener is read-only.
     }
 
-    win.setTimeout(() => {
+    try {
+      const diagramSvg = getSanitizedDiagramSvg(outputRef.current);
+      const html = buildReportHtml(result, generatedPrompt || prompt.trim(), diagramSvg);
+      win.document.open();
+      win.document.write(html);
+      win.document.close();
+    } catch {
       try {
-        win.focus();
-        win.print();
+        win.close();
       } catch {
-        // Keep the report tab open so the user can print manually.
+        // Ignore close errors.
       }
-    }, 350);
+      toast.error('Could not generate PDF report. Try exporting Markdown or JSON instead.');
+      return;
+    }
+
+    let timerId = null;
+    const cancelScheduledPrint = () => {
+      if (timerId !== null) {
+        window.clearTimeout(timerId);
+        if (printTimerRef.current === timerId) {
+          printTimerRef.current = null;
+        }
+        timerId = null;
+      }
+    };
+
+    try {
+      const printBtn = win.document.getElementById('print-report-btn');
+      if (printBtn) {
+        printBtn.addEventListener('click', () => {
+          cancelScheduledPrint();
+          try {
+            win.focus();
+            win.print();
+          } catch {
+            // Keep the report tab open so the user can print manually.
+          }
+        });
+      }
+
+      win.addEventListener('beforeunload', cancelScheduledPrint);
+      win.addEventListener('pagehide', cancelScheduledPrint);
+
+      timerId = window.setTimeout(() => {
+        if (printTimerRef.current === timerId) {
+          printTimerRef.current = null;
+        }
+        timerId = null;
+        try {
+          if (!win.closed) {
+            win.focus();
+            win.print();
+          }
+        } catch {
+          // Keep the report tab open so the user can print manually.
+        }
+      }, 350);
+      printTimerRef.current = timerId;
+    } catch {
+      cancelScheduledPrint();
+      toast.error('Report opened, but automatic print failed. Use your browser Print command.');
+    }
   };
 
   const handleExportJSON = () => {
     if (!result) return;
-    const filename = `${getExportStem(result.title)}.json`;
-    downloadTextFile(
-      JSON.stringify(result, null, 2),
-      filename,
-      'application/json;charset=utf-8'
-    );
-    toast.success(`Exported ${filename}`);
+    try {
+      const filename = `${getExportStem(result.title)}.json`;
+      downloadTextFile(
+        JSON.stringify(result, null, 2),
+        filename,
+        'application/json;charset=utf-8'
+      );
+      toast.success(`Exported ${filename}`);
+    } catch (err) {
+      toast.error(err?.message || 'Failed to export JSON file. Please try again.');
+    }
   };
 
   const handleExportMarkdown = () => {
     if (!result) return;
-    const filename = `${getExportStem(result.title)}.md`;
-    const markdown = buildMarkdown(result, generatedPrompt || prompt.trim());
-    downloadTextFile(markdown, filename, 'text/markdown;charset=utf-8');
-    toast.success(`Exported ${filename}`);
+    try {
+      const filename = `${getExportStem(result.title)}.md`;
+      const markdown = buildMarkdown(result, generatedPrompt || prompt.trim());
+      downloadTextFile(markdown, filename, 'text/markdown;charset=utf-8');
+      toast.success(`Exported ${filename}`);
+    } catch (err) {
+      toast.error(err?.message || 'Failed to export Markdown file. Please try again.');
+    }
   };
 
   const handleCopyMermaid = async () => {
     if (!hasDiagram) return;
-    const ok = await copy(result.mermaidDiagram);
+    const ok = await copy(mermaidDiagram);
     if (ok === false) {
       toast.error('Could not copy Mermaid source to clipboard.');
     } else {
@@ -720,7 +748,7 @@ export default function SystemDesign() {
     if (!hasDiagram) return;
     navigate('/diagram-editor', {
       state: {
-        code: result.mermaidDiagram,
+        code: mermaidDiagram,
         title: result.title || 'Architecture Diagram',
       },
     });
@@ -809,7 +837,7 @@ export default function SystemDesign() {
       {error && (
         <ErrorMessage
           message={error}
-          onRetry={handleGenerate}
+          onRetry={prompt.trim() ? handleGenerate : undefined}
           onDismiss={() => setError('')}
         />
       )}
@@ -831,8 +859,6 @@ export default function SystemDesign() {
       {loading && result && (
         <div
           className="card"
-          role="status"
-          aria-live="polite"
           style={{
             marginTop: '1.25rem',
             padding: '0.875rem 1.25rem',
@@ -841,6 +867,7 @@ export default function SystemDesign() {
           }}
         >
           <LoadingSpinner
+            compact
             message="Regenerating system architecture..."
             detail="Your previous specification stays visible below until the updated draft finishes."
           />
@@ -856,7 +883,7 @@ export default function SystemDesign() {
             transition: 'opacity 0.2s ease',
           }}
         >
-          <DiagramOutput data={result} />
+          <DiagramOutput data={result} showEditorLink={false} />
         </div>
       )}
 

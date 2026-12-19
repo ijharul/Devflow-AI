@@ -28,8 +28,11 @@ const EXAMPLES = [
 
 function getShortcutHint() {
   if (typeof navigator === 'undefined') return 'Ctrl+↵';
-  const platform = navigator.platform || navigator.userAgent || '';
-  return /mac|iphone|ipad|ipod/i.test(platform) ? '⌘↵' : 'Ctrl+↵';
+  const uaPlatform = navigator.userAgentData?.platform;
+  if (typeof uaPlatform === 'string' && uaPlatform) {
+    return /mac|iphone|ipad|ipod/i.test(uaPlatform) ? '⌘↵' : 'Ctrl+↵';
+  }
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.userAgent || '') ? '⌘↵' : 'Ctrl+↵';
 }
 
 export default function PromptInput({ value, onChange, onSubmit, loading }) {
@@ -165,6 +168,7 @@ export default function PromptInput({ value, onChange, onSubmit, loading }) {
               <button
                 key={example.label}
                 type="button"
+                aria-pressed={isSelected}
                 onClick={() => typeof onChange === 'function' && onChange(example.prompt)}
                 className={`chip${isSelected ? ' active' : ''}`}
               >
@@ -193,15 +197,18 @@ export default function PromptInput({ value, onChange, onSubmit, loading }) {
             <Send size={14} aria-hidden="true" />
             <span>Generate Architecture</span>
             <kbd
+              className="hidden sm:inline-flex"
               style={{
+                alignItems: 'center',
                 fontSize: '0.68rem',
                 fontFamily: 'var(--font-mono)',
-                opacity: 0.78,
-                fontWeight: 500,
+                color: 'inherit',
+                fontWeight: 600,
                 marginLeft: 4,
                 padding: '1px 5px',
                 borderRadius: 'var(--radius-xs)',
-                border: '1px solid currentColor',
+                background: 'color-mix(in srgb, currentColor 10%, transparent)',
+                border: '1px solid color-mix(in srgb, currentColor 38%, transparent)',
               }}
             >
               {shortcutHint}

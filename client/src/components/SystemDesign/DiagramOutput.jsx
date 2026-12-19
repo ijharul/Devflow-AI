@@ -12,6 +12,7 @@ import MermaidDiagram from '../common/MermaidDiagram';
 import SafeMarkdown from '../common/SafeMarkdown';
 import CopyButton from '../common/CopyButton';
 import { sanitizeFilename, downloadTextFile } from '../../utils/download';
+import { toDisplayText, toStringList } from '../../utils/displayText';
 
 const TYPE_CONFIG = {
   'api gateway': {
@@ -47,8 +48,30 @@ const TYPE_CONFIG = {
 };
 
 function getTypeConfig(type) {
-  const key = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  const key = toDisplayText(type).trim().toLowerCase();
   return TYPE_CONFIG[key] || TYPE_CONFIG.default;
+}
+
+function normalizeComponents(rawComponents) {
+  if (!Array.isArray(rawComponents)) return [];
+  return rawComponents
+    .filter((item) => item != null)
+    .map((c) => {
+      if (c && typeof c === 'object' && !Array.isArray(c)) {
+        return {
+          name: toDisplayText(c.name).trim(),
+          type: toDisplayText(c.type).trim(),
+          description: toDisplayText(c.description).trim(),
+          technology: toDisplayText(c.technology).trim(),
+        };
+      }
+      return {
+        name: toDisplayText(c).trim(),
+        type: '',
+        description: '',
+        technology: '',
+      };
+    });
 }
 
 function normalizeTechStack(techStack) {
@@ -57,27 +80,25 @@ function normalizeTechStack(techStack) {
   }
   return Object.entries(techStack)
     .map(([layer, rawTechs]) => {
-      const items = Array.isArray(rawTechs)
-        ? rawTechs.filter((t) => t != null && String(t).trim() !== '').map(String)
-        : rawTechs != null && typeof rawTechs !== 'object' && String(rawTechs).trim() !== ''
-          ? [String(rawTechs)]
-          : [];
-      return [layer, items];
+      const safeLayer = toDisplayText(layer).trim();
+      const items = toStringList(rawTechs)
+        .map((t) => t.trim())
+        .filter(Boolean);
+      return [safeLayer, items];
     })
-    .filter(([, items]) => items.length > 0);
+    .filter(([layer, items]) => Boolean(layer) && items.length > 0);
 }
 
 function normalizeNotes(notes) {
-  if (!Array.isArray(notes)) return [];
-  return notes
-    .map((note) => {
-      if (typeof note === 'string') return note;
-      if (note && typeof note === 'object') {
-        return note.description || note.note || note.title || JSON.stringify(note);
-      }
-      return note == null ? '' : String(note);
-    })
-    .filter((text) => text.trim().length > 0);
+  return toStringList(notes)
+    .map((text) => text.trim())
+    .filter(Boolean);
+}
+
+function getCodeFence(content) {
+  const matches = String(content || '').match(/`+/g);
+  const maxRun = matches ? Math.max(...matches.map((m) => m.length)) : 0;
+  return '`'.repeat(Math.max(3, maxRun + 1));
 }
 
 function buildMarkdownSummary({
@@ -119,7 +140,8 @@ function buildMarkdownSummary({
   }
 
   if (mermaidDiagram) {
-    parts.push(`\n## Architecture Diagram\n\n\`\`\`mermaid\n${mermaidDiagram}\n\`\`\``);
+    const fence = getCodeFence(mermaidDiagram);
+    parts.push(`\n## Architecture Diagram\n\n${fence}mermaid\n${mermaidDiagram}\n${fence}`);
   }
 
   return parts.join('\n');
@@ -137,8 +159,8 @@ function SectionLabel({ text, count, action }) {
         marginBottom: '1rem',
       }}
     >
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-        <p className="eyebrow">{text}</p>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', minWidth: 0 }}>
+        <p className="eyebrow" style={{ overflowWrap: 'anywhere' }}>{text}</p>
         {typeof count === 'number' && count > 0 && (
           <span
             className="badge"
@@ -147,6 +169,7 @@ function SectionLabel({ text, count, action }) {
               color: 'var(--text-3)',
               borderColor: 'var(--border)',
               fontVariantNumeric: 'tabular-nums',
+              maxWidth: '100%',
             }}
           >
             {count}
@@ -158,8 +181,8 @@ function SectionLabel({ text, count, action }) {
   );
 }
 
-export default function DiagramOutput({ data }) {
-  if (!data) {
+export default function DiagramOutput({ data, showEditorLink = true }) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return (
       <div className="card empty-state" style={{ marginTop: '1.5rem' }}>
         <Compass size={24} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
@@ -173,12 +196,12 @@ export default function DiagramOutput({ data }) {
     );
   }
 
-  const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'System Architecture';
-  const overview = typeof data.overview === 'string' ? data.overview : '';
-  const components = Array.isArray(data.components) ? data.components : [];
+  const title = toDisplayText(data.title).trim() || 'System Architecture';
+  const overview = toDisplayText(data.overview);
+  const components = normalizeComponents(data.components);
   const techStackEntries = normalizeTechStack(data.techStack);
   const scalabilityNotes = normalizeNotes(data.scalabilityNotes);
-  const detailedExplanation = typeof data.detailedExplanation === 'string' ? data.detailedExplanation : '';
+  const detailedExplanation = toDisplayText(data.detailedExplanation);
   const mermaidDiagram = typeof data.mermaidDiagram === 'string' ? data.mermaidDiagram.trim() : '';
 
   const baseFilename = sanitizeFilename(title.toLowerCase().replace(/\s+/g, '-')) || 'architecture';
@@ -214,7 +237,7 @@ export default function DiagramOutput({ data }) {
             gap: '1rem',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.875rem', flex: '1 1 280px', minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.875rem', flex: '1 1 240px', minWidth: 0, maxWidth: '100%' }}>
             <div
               aria-hidden="true"
               style={{
@@ -252,6 +275,7 @@ export default function DiagramOutput({ data }) {
                     fontSize: '0.875rem',
                     color: 'var(--text-2)',
                     lineHeight: 1.65,
+                    overflowWrap: 'anywhere',
                   }}
                 >
                   {overview}
@@ -315,7 +339,7 @@ export default function DiagramOutput({ data }) {
           <MermaidDiagram
             source={mermaidDiagram}
             title={title}
-            showEditorLink={true}
+            showEditorLink={showEditorLink !== false}
           />
         </section>
       )}
@@ -328,15 +352,15 @@ export default function DiagramOutput({ data }) {
             className="grid-auto"
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
               gap: '0.875rem',
             }}
           >
             {components.map((c, i) => {
-              const { icon: Icon, color, bg, border } = getTypeConfig(c?.type);
+              const { icon: Icon, color, bg, border } = getTypeConfig(c.type);
               return (
                 <article
-                  key={`${c?.name || 'component'}-${i}`}
+                  key={`${c.name || 'component'}-${i}`}
                   style={{
                     background: 'var(--bg-surface)',
                     border: '1px solid var(--border)',
@@ -344,6 +368,8 @@ export default function DiagramOutput({ data }) {
                     borderRadius: 'var(--radius)',
                     padding: '1rem',
                     minWidth: 0,
+                    maxWidth: '100%',
+                    overflowWrap: 'anywhere',
                   }}
                 >
                   <div
@@ -377,14 +403,15 @@ export default function DiagramOutput({ data }) {
                         fontWeight: 600,
                         color: 'var(--text-1)',
                         fontFamily: 'var(--font-display)',
+                        minWidth: 0,
                         overflowWrap: 'anywhere',
                       }}
                     >
-                      {c?.name || `Component ${i + 1}`}
+                      {c.name || `Component ${i + 1}`}
                     </h3>
                   </div>
 
-                  {c?.type && (
+                  {c.type && (
                     <span
                       style={{
                         display: 'inline-block',
@@ -394,25 +421,28 @@ export default function DiagramOutput({ data }) {
                         textTransform: 'uppercase',
                         letterSpacing: '0.07em',
                         marginBottom: '0.35rem',
+                        maxWidth: '100%',
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       {c.type}
                     </span>
                   )}
 
-                  {c?.description && (
+                  {c.description && (
                     <p
                       style={{
                         fontSize: '0.8rem',
                         color: 'var(--text-3)',
                         lineHeight: 1.6,
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       {c.description}
                     </p>
                   )}
 
-                  {c?.technology && (
+                  {c.technology && (
                     <code
                       style={{
                         display: 'inline-block',
@@ -424,6 +454,8 @@ export default function DiagramOutput({ data }) {
                         padding: '2px 7px',
                         borderRadius: 'var(--radius-xs)',
                         fontFamily: 'var(--font-mono)',
+                        maxWidth: '100%',
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       {c.technology}
@@ -442,12 +474,12 @@ export default function DiagramOutput({ data }) {
           className="grid-auto"
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 240px), 1fr))',
             gap: '0.875rem',
           }}
         >
           {techStackEntries.length > 0 && (
-            <section className="section" aria-label="Technology stack">
+            <section className="section" aria-label="Technology stack" style={{ minWidth: 0, maxWidth: '100%' }}>
               <SectionLabel text="Tech Stack" count={techStackEntries.length} />
               <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
                 {techStackEntries.map(([layer, items]) => (
@@ -460,6 +492,7 @@ export default function DiagramOutput({ data }) {
                         textTransform: 'uppercase',
                         letterSpacing: '0.09em',
                         marginBottom: '0.45rem',
+                        overflowWrap: 'anywhere',
                       }}
                     >
                       {layer}
@@ -477,6 +510,8 @@ export default function DiagramOutput({ data }) {
                             borderRadius: 'var(--radius-xs)',
                             fontFamily: 'var(--font-mono)',
                             fontWeight: 500,
+                            maxWidth: '100%',
+                            overflowWrap: 'anywhere',
                           }}
                         >
                           {tech}
@@ -490,7 +525,7 @@ export default function DiagramOutput({ data }) {
           )}
 
           {scalabilityNotes.length > 0 && (
-            <section className="section" aria-label="Scalability notes">
+            <section className="section" aria-label="Scalability notes" style={{ minWidth: 0, maxWidth: '100%' }}>
               <SectionLabel
                 text="Scalability Notes"
                 count={scalabilityNotes.length}

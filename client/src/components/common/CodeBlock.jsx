@@ -58,11 +58,46 @@ const LANGUAGE_EXTENSIONS = {
   txt: '.txt',
 };
 
+const EQUIVALENT_EXTENSIONS = {
+  '.js': ['.js', '.mjs', '.cjs'],
+  '.jsx': ['.jsx'],
+  '.ts': ['.ts', '.mts', '.cts'],
+  '.tsx': ['.tsx'],
+  '.py': ['.py'],
+  '.yml': ['.yml', '.yaml'],
+  '.json': ['.json'],
+  '.sh': ['.sh', '.bash', '.zsh'],
+  '.sql': ['.sql'],
+  '.md': ['.md', '.markdown'],
+  '.html': ['.html', '.htm'],
+  '.xml': ['.xml'],
+  '.svg': ['.svg'],
+  '.css': ['.css'],
+  '.scss': ['.scss'],
+  '.go': ['.go'],
+  '.rs': ['.rs'],
+  '.java': ['.java'],
+  '.kt': ['.kt', '.kts'],
+  '.rb': ['.rb'],
+  '.php': ['.php'],
+  '.c': ['.c', '.h'],
+  '.cpp': ['.cpp', '.cc', '.cxx', '.hpp', '.hh', '.hxx', '.c', '.h'],
+  '.cs': ['.cs'],
+  '.m': ['.m', '.mm'],
+  '.toml': ['.toml'],
+  '.ini': ['.ini'],
+  '.env': ['.env'],
+  '.tf': ['.tf', '.tfvars'],
+  '.hcl': ['.hcl', '.tf', '.tfvars'],
+  '.conf': ['.conf'],
+  '.mmd': ['.mmd', '.mermaid'],
+  '.txt': ['.txt'],
+};
+
+const ALL_KNOWN_EXTENSIONS = Object.values(EQUIVALENT_EXTENSIONS).flat();
+
 const TOOLBAR_BUTTON_STYLE = {
-  background: 'rgba(255, 255, 255, 0.06)',
-  border: '1px solid rgba(255, 255, 255, 0.14)',
   borderRadius: 'var(--radius-xs)',
-  color: 'var(--text-code, #f0ebe3)',
   fontFamily: 'var(--font-mono)',
   fontSize: '0.7rem',
   fontWeight: 500,
@@ -101,12 +136,26 @@ export default function CodeBlock({
       !title && (langKey === 'dockerfile' || langKey === 'docker')
         ? 'Dockerfile'
         : sanitizeFilename(title || 'snippet') || 'snippet';
-    const targetName = filename || `${baseName}${ext}`;
+    const lowerBase = baseName.toLowerCase();
+    const equivalentExts = EQUIVALENT_EXTENSIONS[ext] || (ext ? [ext] : []);
+    const hasMatchingExt =
+      !ext ||
+      equivalentExts.some((candidate) => lowerBase.endsWith(candidate)) ||
+      (ext === '.txt' && ALL_KNOWN_EXTENSIONS.some((candidate) => lowerBase.endsWith(candidate)));
+    const targetName = filename || (hasMatchingExt ? baseName : `${baseName}${ext}`);
     downloadTextFile(safeCode, targetName);
   };
 
   return (
-    <div className="code-card" style={{ margin: '0.75rem 0', width: '100%' }}>
+    <div
+      className="code-card"
+      style={{
+        margin: '0.75rem 0',
+        width: '100%',
+        '--green': '#66B882',
+        '--red': '#E07A74',
+      }}
+    >
       <div
         className="code-toolbar"
         style={{
@@ -193,6 +242,7 @@ export default function CodeBlock({
           {showDownload ? (
             <button
               type="button"
+              className="code-toolbar-btn"
               onClick={handleDownload}
               aria-label={`Download ${filename || headerLabel}`}
               title="Download snippet"
@@ -207,7 +257,7 @@ export default function CodeBlock({
             text={safeCode}
             label="Copy"
             copiedLabel="Copied"
-            className="btn-ghost"
+            className="code-toolbar-btn"
             size={12}
             style={TOOLBAR_BUTTON_STYLE}
           />

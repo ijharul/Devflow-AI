@@ -1,4 +1,4 @@
-import { useState, useId } from 'react';
+import { useState, useId, useRef, useEffect, useCallback, useMemo } from 'react';
 import {
   Bug,
   CheckCircle,
@@ -16,23 +16,12 @@ import CopyButton from '../components/common/CopyButton';
 import ErrorMessage from '../components/common/ErrorMessage';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import { useToast } from '../context/ToastContext';
+import { toDisplayText, toStringList } from '../utils/displayText';
 
 const MAX_ERROR_LEN = 3000;
 const MAX_CODE_LEN = 8000;
 
 const LANGS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'Go', 'Rust', 'PHP', 'C++'];
-
-const EXT_BY_LANG = {
-  javascript: 'js',
-  typescript: 'ts',
-  python: 'py',
-  java: 'java',
-  go: 'go',
-  rust: 'rs',
-  php: 'php',
-  'c++': 'cpp',
-  cpp: 'cpp',
-};
 
 const EXAMPLE_ERRORS = [
   {
@@ -104,7 +93,7 @@ function CollapsibleSection({ icon: Icon, title, toneColor, children, defaultOpe
         }}
       >
         <Icon size={15} style={{ color: toneColor, flexShrink: 0 }} aria-hidden="true" />
-        <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', flex: 1 }}>
+        <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
           {title}
         </span>
         {open ? (
@@ -130,17 +119,56 @@ function CollapsibleSection({ icon: Icon, title, toneColor, children, defaultOpe
   );
 }
 
-function buildSummaryText(result) {
-  if (!result) return '';
+function isAbortError(err, controller) {
+  return (
+    Boolean(controller?.signal?.aborted) ||
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'CanceledError' ||
+    err?.name === 'AbortError'
+  );
+}
+
+function normalizeDebugResult(result) {
+  if (!result || typeof result !== 'object') {
+    return {
+      errorType: '',
+      language: '',
+      severity: '',
+      rootCause: '',
+      explanation: '',
+      quickFix: '',
+      fixedCode: '',
+      preventionTips: [],
+      relatedErrors: [],
+    };
+  }
+  return {
+    errorType: toDisplayText(result.errorType).trim(),
+    language: toDisplayText(result.language).trim(),
+    severity: toDisplayText(result.severity).trim().toLowerCase(),
+    rootCause: toDisplayText(result.rootCause).trim(),
+    explanation: toDisplayText(result.explanation).trim(),
+    quickFix: toDisplayText(result.quickFix).trim(),
+    fixedCode: typeof result.fixedCode === 'string' ? result.fixedCode : toDisplayText(result.fixedCode),
+    preventionTips: toStringList(result.preventionTips),
+    relatedErrors: toStringList(result.relatedErrors),
+  };
+}
+
+function buildSummaryText(normalized) {
+  if (!normalized) return '';
   const parts = [];
-  if (result.errorType) parts.push(`Error Type: ${result.errorType}`);
-  if (result.language) parts.push(`Language: ${result.language}`);
-  if (result.rootCause) parts.push(`\nRoot Cause:\n${result.rootCause}`);
-  if (result.explanation) parts.push(`\nExplanation:\n${result.explanation}`);
-  if (result.quickFix) parts.push(`\nQuick Fix:\n${result.quickFix}`);
-  if (result.fixedCode) parts.push(`\nFixed Code:\n${result.fixedCode}`);
-  if (Array.isArray(result.preventionTips) && result.preventionTips.length > 0) {
-    parts.push(`\nPrevention Tips:\n${result.preventionTips.map((t) => `- ${t}`).join('\n')}`);
+  if (normalized.errorType) parts.push(`Error Type: ${normalized.errorType}`);
+  if (normalized.language) parts.push(`Language: ${normalized.language}`);
+  if (normalized.rootCause) parts.push(`\nRoot Cause:\n${normalized.rootCause}`);
+  if (normalized.explanation) parts.push(`\nExplanation:\n${normalized.explanation}`);
+  if (normalized.quickFix) parts.push(`\nQuick Fix:\n${normalized.quickFix}`);
+  if (normalized.fixedCode.trim()) parts.push(`\nFixed Code:\n${normalized.fixedCode}`);
+  if (normalized.preventionTips.length > 0) {
+    parts.push(`\nPrevention Tips:\n${normalized.preventionTips.map((t) => `- ${t}`).join('\n')}`);
+  }
+  if (normalized.relatedErrors.length > 0) {
+    parts.push(`\nRelated Errors:\n${normalized.relatedErrors.map((e) => `- ${e}`).join('\n')}`);
   }
   return parts.join('\n').trim();
 }
@@ -156,28 +184,73 @@ export default function ErrorDebugger() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const abortRef = useRef(null);
+  const requestIdRef = useRef(0);
+  const mountedRef = useRef(true);
+  const inFlightRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestIdRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      inFlightRef.current = false;
+    };
+  }, []);
+
+  const cancelActiveRequest = useCallback(() => {
+    requestIdRef.current += 1;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    inFlightRef.current = false;
+  }, []);
+
   const canSubmit = !loading && Boolean(errorMessage.trim());
   const hasAnyContent = Boolean(errorMessage || code || language || result || error);
 
   const analyze = async () => {
-    if (!errorMessage.trim() || loading) return;
+    if (!errorMessage.trim() || inFlightRef.current) return;
+    cancelActiveRequest();
+    const controller = new AbortController();
+    const reqId = requestIdRef.current;
+    abortRef.current = controller;
+    inFlightRef.current = true;
+
     setLoading(true);
     setError('');
     try {
-      const { data } = await apiClient.post('/debug/analyze', {
-        errorMessage: errorMessage.trim(),
-        code,
-        language: language.trim(),
-      });
-      if (!data?.data) {
+      const { data } = await apiClient.post(
+        '/debug/analyze',
+        {
+          errorMessage: errorMessage.trim(),
+          code,
+          language: language.trim(),
+        },
+        { signal: controller.signal }
+      );
+      if (!mountedRef.current || reqId !== requestIdRef.current || controller.signal.aborted) {
+        return;
+      }
+      if (!data?.data || typeof data.data !== 'object') {
         throw new Error('Server returned an empty analysis result.');
       }
       setResult(data.data);
       setInputsOpen(false);
     } catch (err) {
+      if (!mountedRef.current || reqId !== requestIdRef.current || isAbortError(err, controller)) {
+        return;
+      }
       setError(err?.response?.data?.message || err?.message || 'Analysis failed. Please try again.');
     } finally {
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        abortRef.current = null;
+        inFlightRef.current = false;
+        if (mountedRef.current) {
+          setLoading(false);
+        }
+      }
     }
   };
 
@@ -189,6 +262,8 @@ export default function ErrorDebugger() {
   };
 
   const loadExample = (example) => {
+    cancelActiveRequest();
+    setLoading(false);
     setErrorMessage(example.error);
     setCode(example.code);
     setLanguage(example.lang);
@@ -199,6 +274,8 @@ export default function ErrorDebugger() {
   };
 
   const reset = () => {
+    cancelActiveRequest();
+    setLoading(false);
     setErrorMessage('');
     setCode('');
     setLanguage('');
@@ -213,18 +290,17 @@ export default function ErrorDebugger() {
     return 'var(--text-4)';
   };
 
-  const resolvedLanguage = (result?.language || language || '').trim();
+  const parsedResult = useMemo(() => normalizeDebugResult(result), [result]);
+  const summaryText = useMemo(() => buildSummaryText(parsedResult), [parsedResult]);
+  const resolvedLanguage = (parsedResult.language || language || '').trim();
   const normalizedLangKey = resolvedLanguage.toLowerCase();
-  const fixedExt = EXT_BY_LANG[normalizedLangKey] || 'txt';
-  const severityKey = typeof result?.severity === 'string' ? result.severity.trim().toLowerCase() : '';
-  const severityMeta = severityKey ? SEVERITY_CONFIG[severityKey] : null;
-  const preventionTips = Array.isArray(result?.preventionTips) ? result.preventionTips : [];
-  const relatedErrors = Array.isArray(result?.relatedErrors) ? result.relatedErrors : [];
+  const severityMeta = parsedResult.severity ? SEVERITY_CONFIG[parsedResult.severity] : null;
+  const { preventionTips, relatedErrors } = parsedResult;
 
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
+    <div className="page">
       <PageHeader
-        eyebrow="Debugging"
+        eyebrow="Engineering"
         icon={Bug}
         iconTone="red"
         title="Error Debugger"
@@ -256,12 +332,12 @@ export default function ErrorDebugger() {
       <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
 
       {/* Collapsible Editable Inputs */}
-      {inputsOpen ? (
-        <section
-          id="debugger-inputs-panel"
-          aria-label="Error debugger inputs"
-          style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}
-        >
+      <div id="debugger-inputs-panel" hidden={!inputsOpen}>
+        {inputsOpen && (
+          <section
+            aria-label="Error debugger inputs"
+            style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}
+          >
           {/* Quick Examples */}
           <div className="section">
             <p
@@ -296,6 +372,7 @@ export default function ErrorDebugger() {
 
           {/* Error Message Input */}
           <div
+            className="editor-card"
             style={{
               background: 'var(--bg-surface)',
               border: '1px solid var(--border)',
@@ -393,6 +470,7 @@ export default function ErrorDebugger() {
 
           {/* Code Context */}
           <div
+            className="editor-card"
             style={{
               background: 'var(--bg-surface)',
               border: '1px solid var(--border)',
@@ -471,10 +549,14 @@ export default function ErrorDebugger() {
               type="button"
               onClick={analyze}
               disabled={!canSubmit}
-              className="btn-danger"
+              className="btn-primary"
               style={{ flex: 1, minWidth: 220, padding: '0.8rem 1.25rem', justifyContent: 'center' }}
             >
-              <Bug size={15} aria-hidden="true" />
+              {loading ? (
+                <span className="spinner spinner-sm" aria-hidden="true" />
+              ) : (
+                <Bug size={15} aria-hidden="true" />
+              )}
               {loading ? 'Analyzing error...' : result ? 'Re-analyze Error' : 'Debug This Error'}
             </button>
             {result && (
@@ -493,10 +575,14 @@ export default function ErrorDebugger() {
             Tip: press Ctrl+Enter (or Cmd+Enter) in either field to run the analysis.
           </p>
         </section>
-      ) : (
+        )}
+      </div>
+
+      {!inputsOpen && (
         /* Collapsed Input Summary Bar */
         <div
-          id="debugger-inputs-panel"
+          role="region"
+          aria-label="Error input summary"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -523,7 +609,7 @@ export default function ErrorDebugger() {
           >
             {errorMessage}
           </code>
-          {language && (
+          {resolvedLanguage && (
             <span
               style={{
                 fontSize: '0.7rem',
@@ -533,9 +619,10 @@ export default function ErrorDebugger() {
                 border: '1px solid var(--border)',
                 padding: '2px 8px',
                 borderRadius: 99,
+                overflowWrap: 'anywhere',
               }}
             >
-              {language}
+              {resolvedLanguage}
             </span>
           )}
           <button
@@ -574,7 +661,7 @@ export default function ErrorDebugger() {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.625rem' }}>
-              {result.errorType && (
+              {parsedResult.errorType && (
                 <span
                   style={{
                     fontSize: '0.7rem',
@@ -586,9 +673,10 @@ export default function ErrorDebugger() {
                     padding: '3px 9px',
                     textTransform: 'uppercase',
                     letterSpacing: '0.05em',
+                    overflowWrap: 'anywhere',
                   }}
                 >
-                  {result.errorType}
+                  {parsedResult.errorType}
                 </span>
               )}
               {resolvedLanguage && (
@@ -601,6 +689,7 @@ export default function ErrorDebugger() {
                     border: '1px solid var(--accent-border)',
                     borderRadius: 6,
                     padding: '3px 9px',
+                    overflowWrap: 'anywhere',
                   }}
                 >
                   {resolvedLanguage}
@@ -612,7 +701,7 @@ export default function ErrorDebugger() {
                     fontSize: '0.7rem',
                     fontWeight: 700,
                     color: severityMeta.color,
-                    background: severityMeta.bg,
+                    background: 'var(--bg-surface)',
                     border: `1px solid ${severityMeta.border}`,
                     borderRadius: 6,
                     padding: '3px 9px',
@@ -624,34 +713,33 @@ export default function ErrorDebugger() {
                 </span>
               )}
             </div>
-            {result.rootCause && (
-              <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-1)', marginBottom: '0.4rem', lineHeight: 1.4 }}>
-                {result.rootCause}
+            {parsedResult.rootCause && (
+              <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-1)', marginBottom: '0.4rem', lineHeight: 1.4, overflowWrap: 'anywhere' }}>
+                {parsedResult.rootCause}
               </h2>
             )}
-            {result.explanation && (
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.65 }}>
-                {result.explanation}
+            {parsedResult.explanation && (
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.65, overflowWrap: 'anywhere' }}>
+                {parsedResult.explanation}
               </p>
             )}
           </section>
 
           {/* Quick Fix */}
-          {result.quickFix && (
+          {parsedResult.quickFix && (
             <CollapsibleSection icon={CheckCircle} title="Quick Fix" toneColor="var(--green)" defaultOpen={true}>
-              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.7, whiteSpace: 'pre-line' }}>
-                {result.quickFix}
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.7, whiteSpace: 'pre-line', overflowWrap: 'anywhere' }}>
+                {parsedResult.quickFix}
               </p>
             </CollapsibleSection>
           )}
 
           {/* Fixed Code */}
-          {result.fixedCode && (
+          {parsedResult.fixedCode.trim() && (
             <CodeBlock
-              code={result.fixedCode}
+              code={parsedResult.fixedCode}
               language={normalizedLangKey || 'text'}
               title="Fixed Code"
-              filename={`fixed-code.${fixedExt}`}
               showDownload={true}
             />
           )}
@@ -661,7 +749,7 @@ export default function ErrorDebugger() {
             <CollapsibleSection icon={Shield} title="Prevention Tips" toneColor="var(--accent)" defaultOpen={true}>
               <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', listStyle: 'none' }}>
                 {preventionTips.map((tip, idx) => (
-                  <li key={idx} style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-start' }}>
+                  <li key={idx} style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-start', minWidth: 0 }}>
                     <span
                       aria-hidden="true"
                       style={{
@@ -679,7 +767,7 @@ export default function ErrorDebugger() {
                     >
                       <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)' }} />
                     </span>
-                    <span style={{ fontSize: '0.84rem', color: 'var(--text-2)', lineHeight: 1.6 }}>{tip}</span>
+                    <span style={{ fontSize: '0.84rem', color: 'var(--text-2)', lineHeight: 1.6, overflowWrap: 'anywhere' }}>{tip}</span>
                   </li>
                 ))}
               </ul>
@@ -705,7 +793,7 @@ export default function ErrorDebugger() {
                       padding: '0.625rem 0.875rem',
                     }}
                   >
-                    <p style={{ fontSize: '0.8rem', color: 'var(--text-1)', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
+                    <p style={{ fontSize: '0.8rem', color: 'var(--text-1)', fontFamily: 'var(--font-mono)', lineHeight: 1.5, overflowWrap: 'anywhere' }}>
                       {relErr}
                     </p>
                   </div>
@@ -721,7 +809,7 @@ export default function ErrorDebugger() {
               Edit &amp; Re-analyze
             </button>
             <CopyButton
-              text={buildSummaryText(result)}
+              text={summaryText}
               label="Copy Summary"
               copiedLabel="Copied"
               className="btn-secondary"

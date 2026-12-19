@@ -5,16 +5,66 @@ function normalizeText(value) {
   return typeof value === 'string' && value.trim().length > 0 ? value : '';
 }
 
-function formatStep(step) {
-  if (typeof step === 'string') return step;
+// eslint-disable-next-line react-refresh/only-export-components
+export function formatStep(step) {
+  if (typeof step === 'string') return step.trim();
+  if (typeof step === 'number' || typeof step === 'boolean') return String(step);
   if (step && typeof step === 'object') {
-    return step.description || step.title || step.step || JSON.stringify(step);
+    if (Array.isArray(step)) {
+      return step.map(formatStep).filter(Boolean).join(' — ');
+    }
+
+    const label =
+      typeof step.name === 'string' && step.name.trim()
+        ? step.name.trim()
+        : typeof step.title === 'string' && step.title.trim()
+          ? step.title.trim()
+          : typeof step.step === 'string' && step.step.trim()
+            ? step.step.trim()
+            : typeof step.action === 'string' && step.action.trim()
+              ? step.action.trim()
+              : '';
+    const detail =
+      typeof step.description === 'string' && step.description.trim()
+        ? step.description.trim()
+        : typeof step.command === 'string' && step.command.trim()
+          ? step.command.trim()
+          : typeof step.run === 'string' && step.run.trim()
+            ? step.run.trim()
+            : typeof step.uses === 'string' && step.uses.trim()
+              ? step.uses.trim()
+              : '';
+
+    if (label && detail && label !== detail) {
+      return `${label}: ${detail}`;
+    }
+    if (detail) return detail;
+    if (label) return label;
+
+    const entries = Object.entries(step)
+      .filter(([, val]) => val !== null && val !== undefined && val !== '')
+      .map(([key, val]) => {
+        if (typeof val === 'string') return val.trim() ? `${key}: ${val.trim()}` : '';
+        if (typeof val === 'number' || typeof val === 'boolean') return `${key}: ${val}`;
+        return '';
+      })
+      .filter(Boolean);
+    if (entries.length > 0) {
+      return entries.join(' · ');
+    }
+
+    try {
+      const serialized = JSON.stringify(step);
+      return serialized && serialized !== '{}' ? serialized : '';
+    } catch {
+      return '';
+    }
   }
-  return step == null ? '' : String(step);
+  return '';
 }
 
 export default function PipelineOutput({ data }) {
-  if (!data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
     return (
       <div className="card empty-state" style={{ marginTop: '1.5rem' }}>
         <Container size={24} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
@@ -120,18 +170,20 @@ export default function PipelineOutput({ data }) {
       </div>
 
       {/* Config code blocks */}
-      {artifacts.map((item) => (
-        <CodeBlock
-          key={item.key}
-          title={item.title}
-          filename={item.filename}
-          language={item.language}
-          code={item.code}
-          showDownload={true}
-          collapsible={true}
-          defaultOpen={true}
-        />
-      ))}
+      {artifacts
+        .filter((item) => typeof item.code === 'string' && item.code.trim())
+        .map((item) => (
+          <CodeBlock
+            key={item.key}
+            title={item.title}
+            filename={item.filename}
+            language={item.language}
+            code={item.code}
+            showDownload={true}
+            collapsible={true}
+            defaultOpen={true}
+          />
+        ))}
 
       {/* Numbered deployment steps */}
       {deploymentSteps.length > 0 && (

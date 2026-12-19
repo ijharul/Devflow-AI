@@ -12,9 +12,8 @@ function stripControlChars(value) {
   return out;
 }
 
-export function sanitizeFilename(name, fallback = 'download') {
-  const safeFallback = String(fallback || 'download').trim() || 'download';
-  let cleaned = stripControlChars(String(name ?? ''));
+function cleanFilenameValue(raw) {
+  let cleaned = stripControlChars(String(raw ?? ''));
 
   cleaned = cleaned
     .replace(/[\\/]+/g, '-')
@@ -36,13 +35,27 @@ export function sanitizeFilename(name, fallback = 'download') {
   }
 
   cleaned = cleaned.replace(/^[\s.-]+|[\s.-]+$/g, '');
-  if (!cleaned) return safeFallback;
+  if (!cleaned) return '';
   if (WINDOWS_RESERVED_RE.test(cleaned)) return `_${cleaned}`;
   return cleaned;
 }
 
+export function sanitizeFilename(name, fallback = 'download') {
+  const cleaned = cleanFilenameValue(name);
+  if (cleaned) return cleaned;
+  return cleanFilenameValue(fallback) || 'download';
+}
+
 export function downloadBlob(blob, filename) {
-  if (!blob || typeof document === 'undefined' || typeof URL === 'undefined') return;
+  if (
+    !blob ||
+    typeof document === 'undefined' ||
+    !document.body ||
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
+    return;
+  }
   const safeName = sanitizeFilename(filename);
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
@@ -50,12 +63,17 @@ export function downloadBlob(blob, filename) {
   anchor.download = safeName;
   anchor.rel = 'noopener';
   anchor.style.display = 'none';
-  document.body.appendChild(anchor);
-  anchor.click();
-  document.body.removeChild(anchor);
-  setTimeout(() => {
-    URL.revokeObjectURL(url);
-  }, 2000);
+  try {
+    document.body.appendChild(anchor);
+    anchor.click();
+  } finally {
+    if (anchor.parentNode) {
+      anchor.parentNode.removeChild(anchor);
+    }
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+    }, 2000);
+  }
 }
 
 export function downloadTextFile(content, filename, mimeType = 'text/plain;charset=utf-8') {

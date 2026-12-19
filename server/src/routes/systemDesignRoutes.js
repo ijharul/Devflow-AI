@@ -19,7 +19,17 @@ const handleValidation = (req, res, next) => {
 router.post(
   '/generate',
   protect,
-  [body('prompt').trim().notEmpty().withMessage('Prompt is required').isLength({ max: 500 })],
+  [
+    body('prompt')
+      .isString()
+      .withMessage('Prompt must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('Prompt is required')
+      .isLength({ max: 500 })
+      .withMessage('Prompt must be at most 500 characters'),
+  ],
   handleValidation,
   checkQuota,
   generate

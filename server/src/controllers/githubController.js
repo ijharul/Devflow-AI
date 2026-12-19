@@ -2,13 +2,14 @@ const axios = require('axios');
 const mongoose = require('mongoose');
 const { validationResult } = require('express-validator');
 const { callGroq, sanitizeHistory } = require('../services/aiService');
-const { analyzeRepo } = require('../services/githubService');
+const { analyzeRepo, mapGitHubError } = require('../services/githubService');
 const {
   buildRepoSystemDesignPrompt,
   buildRepoDevOpsPrompt,
   buildDeployAssistantPrompt,
 } = require('../services/promptTemplates');
-const { refundQuota } = require('../middleware/quotaMiddleware');
+const { safeRefund } = require('../middleware/quotaMiddleware');
+const { parseAiJson } = require('../utils/parseAiJson');
 const { sanitizeMermaid } = require('./systemDesignController');
 const Repo = require('../models/Repo');
 const User = require('../models/User');
@@ -18,99 +19,17 @@ const formatValidationErrors = (errors) =>
 
 const isValidObjectId = (id) => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id);
 
-const safeRefund = async (req, explicitCost) => {
-  if (req.user?.id && typeof refundQuota === 'function') {
-    const amount = explicitCost ?? req.quotaCharge?.cost ?? 1;
-    await refundQuota(req.user.id, amount).catch((err) => {
-      console.warn('[quota] Refund failed:', err.message);
-    });
+const sanitizeGitHubToken = (rawToken) => {
+  if (!rawToken) return null;
+  const t = String(rawToken).trim();
+  if (t === '' || t === 'your_github_pat_here' || t === 'null' || t === 'undefined') {
+    return null;
   }
+  return t;
 };
 
-const extractJsonObject = (raw) => {
-  if (typeof raw !== 'string') throw new Error('No JSON object found in response');
-  const start = raw.indexOf('{');
-  if (start === -1) throw new Error('No JSON object found in response');
-
-  let depth = 0;
-  let inString = false;
-  let escape = false;
-
-  for (let i = start; i < raw.length; i += 1) {
-    const ch = raw[i];
-    if (inString) {
-      if (escape) {
-        escape = false;
-      } else if (ch === '\\') {
-        escape = true;
-      } else if (ch === '"') {
-        inString = false;
-      }
-    } else if (ch === '"') {
-      inString = true;
-    } else if (ch === '{') {
-      depth += 1;
-    } else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return raw.slice(start, i + 1);
-    }
-  }
-
-  const end = raw.lastIndexOf('}');
-  if (end <= start) throw new Error('No JSON object found in response');
-  return raw.slice(start, end + 1);
-};
-
-const escapeControlCharsInJsonStrings = (str) => {
-  let out = '';
-  let inString = false;
-  let escape = false;
-
-  for (let i = 0; i < str.length; i += 1) {
-    const ch = str[i];
-    if (inString) {
-      if (escape) {
-        out += ch;
-        escape = false;
-      } else if (ch === '\\') {
-        out += ch;
-        escape = true;
-      } else if (ch === '"') {
-        out += ch;
-        inString = false;
-      } else if (ch === '\n') {
-        out += '\\n';
-      } else if (ch === '\r') {
-        out += '\\r';
-      } else if (ch === '\t') {
-        out += '\\t';
-      } else {
-        out += ch;
-      }
-    } else {
-      if (ch === '"') inString = true;
-      out += ch;
-    }
-  }
-
-  return out;
-};
-
-const parseAI = (raw) => {
-  const jsonString = extractJsonObject(raw);
-  let result;
-
-  try {
-    result = JSON.parse(jsonString);
-  } catch {
-    try {
-      const fixedJson = escapeControlCharsInJsonStrings(jsonString);
-      result = JSON.parse(fixedJson);
-    } catch {
-      throw new Error('AI returned malformed response. Please retry.');
-    }
-  }
-
+const parseAI = (raw, label = 'GitHub AI response') => {
+  const result = parseAiJson(raw, label);
   if (result && typeof result.mermaidDiagram === 'string') {
     result.mermaidDiagram = sanitizeMermaid(result.mermaidDiagram);
   }
@@ -118,14 +37,14 @@ const parseAI = (raw) => {
 };
 
 const logAiParseFailure = (label, err, raw) => {
-  if (process.env.NODE_ENV === 'production') {
-    console.error(`[github] ${label} parse error:`, err.message, `(chars=${raw?.length || 0})`);
-  } else {
+  if (process.env.NODE_ENV === 'development') {
     console.error(`[github] ${label} parse error:`, err.message, `(preview=${String(raw).slice(0, 300)})`);
+  } else {
+    console.error(`[github] ${label} parse error:`, err.message, `(chars=${raw?.length || 0})`);
   }
 };
 
-// POST /api/github/import — fetch repo info + key files
+// POST /api/github/repos/import — fetch repo info + key files
 const importRepo = async (req, res, next) => {
   try {
     const errors = validationResult(req);
@@ -136,16 +55,22 @@ const importRepo = async (req, res, next) => {
     const { repoUrl } = req.body;
 
     const user = await User.findById(req.user.id).select('+githubAccessToken');
-    let token = user?.githubAccessToken || process.env.GITHUB_TOKEN || null;
-
-    if (token) {
-      const t = String(token).trim();
-      if (t === 'your_github_pat_here' || t === '' || t === 'null' || t === 'undefined') {
-        token = null;
-      }
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    const repoData = await analyzeRepo(repoUrl, token);
+    const userToken = sanitizeGitHubToken(user.githubAccessToken);
+    const serverToken = sanitizeGitHubToken(process.env.GITHUB_TOKEN);
+    const usingServerFallback = !userToken && Boolean(serverToken);
+    const token = userToken || serverToken;
+
+    const repoData = await analyzeRepo(repoUrl, token, { rejectPrivate: usingServerFallback });
+    if (usingServerFallback && repoData.info?.private) {
+      return res.status(403).json({
+        success: false,
+        message: 'Connect your GitHub account to import private repositories.',
+      });
+    }
     const canonicalUrl = `https://github.com/${repoData.info.fullName}`;
 
     const repo = await Repo.findOneAndUpdate(
@@ -186,14 +111,17 @@ const importRepo = async (req, res, next) => {
 
 // POST /api/github/repos/:repoId/system-design
 const generateSystemDesign = async (req, res, next) => {
-  let aiInvoked = false;
   try {
     if (!isValidObjectId(req.params.repoId)) {
+      await safeRefund(req);
       return res.status(400).json({ success: false, message: 'Invalid repository ID' });
     }
 
     const repo = await Repo.findOne({ _id: req.params.repoId, user: req.user.id });
-    if (!repo) return res.status(404).json({ success: false, message: 'Repo not found' });
+    if (!repo) {
+      await safeRefund(req);
+      return res.status(404).json({ success: false, message: 'Repo not found' });
+    }
 
     const { system, user } = buildRepoSystemDesignPrompt({
       info: { fullName: repo.fullName, description: repo.description, language: repo.language },
@@ -201,11 +129,10 @@ const generateSystemDesign = async (req, res, next) => {
       keyFiles: repo.keyFiles || {},
     });
 
-    aiInvoked = true;
     const raw = await callGroq(user, system, [], true);
     let result;
     try {
-      result = parseAI(raw);
+      result = parseAI(raw, 'generateSystemDesign');
     } catch (err) {
       await safeRefund(req);
       logAiParseFailure('generateSystemDesign', err, raw);
@@ -217,21 +144,24 @@ const generateSystemDesign = async (req, res, next) => {
 
     res.json({ success: true, data: result });
   } catch (err) {
-    if (aiInvoked) await safeRefund(req);
+    await safeRefund(req);
     next(err);
   }
 };
 
 // POST /api/github/repos/:repoId/devops
 const generateDevOps = async (req, res, next) => {
-  let aiInvoked = false;
   try {
     if (!isValidObjectId(req.params.repoId)) {
+      await safeRefund(req);
       return res.status(400).json({ success: false, message: 'Invalid repository ID' });
     }
 
     const repo = await Repo.findOne({ _id: req.params.repoId, user: req.user.id });
-    if (!repo) return res.status(404).json({ success: false, message: 'Repo not found' });
+    if (!repo) {
+      await safeRefund(req);
+      return res.status(404).json({ success: false, message: 'Repo not found' });
+    }
 
     const { system, user } = buildRepoDevOpsPrompt({
       info: { fullName: repo.fullName, description: repo.description, language: repo.language },
@@ -239,11 +169,10 @@ const generateDevOps = async (req, res, next) => {
       keyFiles: repo.keyFiles || {},
     });
 
-    aiInvoked = true;
     const raw = await callGroq(user, system, [], true);
     let result;
     try {
-      result = parseAI(raw);
+      result = parseAI(raw, 'generateDevOps');
     } catch (err) {
       await safeRefund(req);
       logAiParseFailure('generateDevOps', err, raw);
@@ -255,27 +184,31 @@ const generateDevOps = async (req, res, next) => {
 
     res.json({ success: true, data: result });
   } catch (err) {
-    if (aiInvoked) await safeRefund(req);
+    await safeRefund(req);
     next(err);
   }
 };
 
 // POST /api/github/repos/:repoId/deploy-chat
 const deployChat = async (req, res, next) => {
-  let aiInvoked = false;
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
+      await safeRefund(req);
       return res.status(400).json({ success: false, errors: formatValidationErrors(errors) });
     }
 
     if (!isValidObjectId(req.params.repoId)) {
+      await safeRefund(req);
       return res.status(400).json({ success: false, message: 'Invalid repository ID' });
     }
 
     const { message, history = [] } = req.body;
     const repo = await Repo.findOne({ _id: req.params.repoId, user: req.user.id });
-    if (!repo) return res.status(404).json({ success: false, message: 'Repo not found' });
+    if (!repo) {
+      await safeRefund(req);
+      return res.status(404).json({ success: false, message: 'Repo not found' });
+    }
 
     const { system, user } = buildDeployAssistantPrompt(
       {
@@ -289,12 +222,11 @@ const deployChat = async (req, res, next) => {
       message
     );
 
-    aiInvoked = true;
     const reply = await callGroq(user, system, sanitizeHistory(history));
 
     res.json({ success: true, data: { reply } });
   } catch (err) {
-    if (aiInvoked) await safeRefund(req);
+    await safeRefund(req);
     next(err);
   }
 };
@@ -304,7 +236,8 @@ const listRepos = async (req, res, next) => {
   try {
     const repos = await Repo.find({ user: req.user.id })
       .sort({ updatedAt: -1 })
-      .select('name fullName description language stars systemDesign devopsPipeline updatedAt');
+      .limit(100)
+      .select('name fullName repoUrl description language stars systemDesign devopsPipeline updatedAt');
     res.json({ success: true, data: repos });
   } catch (err) {
     next(err);
@@ -315,16 +248,22 @@ const listRepos = async (req, res, next) => {
 const listGitHubUserRepos = async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id).select('+githubAccessToken');
-    if (!user || !user.githubAccessToken) {
-      return res.status(400).json({ success: false, message: 'GitHub not connected' });
+    const token = sanitizeGitHubToken(user?.githubAccessToken);
+    if (!user || !token) {
+      return res.json({ success: true, connected: false, data: [] });
     }
+
+    const rawPage = Number.parseInt(req.query.page, 10);
+    const page = Number.isFinite(rawPage) && rawPage > 0 ? rawPage : 1;
+    const rawPerPage = Number.parseInt(req.query.per_page, 10);
+    const perPage = Number.isFinite(rawPerPage) && rawPerPage > 0 ? Math.min(rawPerPage, 100) : 50;
 
     const { data } = await axios.get('https://api.github.com/user/repos', {
       headers: {
         Accept: 'application/vnd.github.v3+json',
-        Authorization: `Bearer ${user.githubAccessToken}`,
+        Authorization: `Bearer ${token}`,
       },
-      params: { sort: 'updated', per_page: 30 },
+      params: { sort: 'updated', page, per_page: perPage },
       timeout: 15000,
     });
 
@@ -343,10 +282,11 @@ const listGitHubUserRepos = async (req, res, next) => {
         }))
       : [];
 
-    res.json({ success: true, data: repos });
+    res.json({ success: true, connected: true, data: repos });
   } catch (err) {
+    const mapped = mapGitHubError(err);
     console.error('[github] Fetch User Repos Error:', err.message);
-    res.status(500).json({ success: false, message: 'Failed to fetch repositories from GitHub' });
+    return res.status(mapped.statusCode).json({ success: false, message: mapped.message });
   }
 };
 
@@ -382,13 +322,27 @@ const deleteRepo = async (req, res, next) => {
 
 // POST /api/github/repos/:repoId/auto-generate — run system design + devops in parallel
 const autoGenerate = async (req, res, next) => {
+  const chargedCost = req.quotaCharge?.cost || 0;
+  let refunded = 0;
+  const refundAmount = async (amount) => {
+    const toRefund = Math.min(amount, Math.max(0, chargedCost - refunded));
+    if (toRefund > 0) {
+      refunded += toRefund;
+      await safeRefund(req, toRefund);
+    }
+  };
+
   try {
     if (!isValidObjectId(req.params.repoId)) {
+      await refundAmount(chargedCost);
       return res.status(400).json({ success: false, message: 'Invalid repository ID' });
     }
 
     const repo = await Repo.findOne({ _id: req.params.repoId, user: req.user.id });
-    if (!repo) return res.status(404).json({ success: false, message: 'Repo not found' });
+    if (!repo) {
+      await refundAmount(chargedCost);
+      return res.status(404).json({ success: false, message: 'Repo not found' });
+    }
 
     const context = {
       info: { fullName: repo.fullName, description: repo.description, language: repo.language },
@@ -400,18 +354,17 @@ const autoGenerate = async (req, res, next) => {
       (async () => {
         const { system, user } = buildRepoSystemDesignPrompt(context);
         const raw = await callGroq(user, system, [], true);
-        return parseAI(raw);
+        return parseAI(raw, 'autoGenerate systemDesign');
       })(),
       (async () => {
         const { system, user } = buildRepoDevOpsPrompt(context);
         const raw = await callGroq(user, system, [], true);
-        return parseAI(raw);
+        return parseAI(raw, 'autoGenerate devopsPipeline');
       })(),
     ]);
 
     const sdFailed = sdResult.status === 'rejected';
     const doFailed = doResult.status === 'rejected';
-    const chargedCost = req.quotaCharge?.cost || 2;
 
     if (sdFailed) {
       console.error('[github] autoGenerate systemDesign failed:', sdResult.reason?.message || 'Unknown error');
@@ -421,7 +374,7 @@ const autoGenerate = async (req, res, next) => {
     }
 
     if (sdFailed && doFailed) {
-      await safeRefund(req, chargedCost);
+      await refundAmount(chargedCost);
       return res.status(502).json({
         success: false,
         message: 'Failed to generate both system design and DevOps pipeline. Please retry.',
@@ -430,7 +383,7 @@ const autoGenerate = async (req, res, next) => {
 
     if (sdFailed || doFailed) {
       if (chargedCost > 1) {
-        await safeRefund(req, 1);
+        await refundAmount(1);
       }
     }
 
@@ -450,6 +403,7 @@ const autoGenerate = async (req, res, next) => {
       },
     });
   } catch (err) {
+    await refundAmount(Math.max(0, chargedCost - refunded));
     next(err);
   }
 };

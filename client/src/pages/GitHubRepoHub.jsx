@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import apiClient, { invalidateCache } from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
+import { toDisplayText, toStringList } from '../utils/displayText';
 import PageHeader from '../components/common/PageHeader';
 import CodeBlock from '../components/common/CodeBlock';
 import CopyButton from '../components/common/CopyButton';
@@ -45,29 +46,10 @@ const SUGGESTIONS = [
 
 const MAX_CHAT_LENGTH = 2000;
 
-function getTabFromLocation(pathname = '', search = '') {
-  const lowerPath = pathname.toLowerCase();
-  if (lowerPath.endsWith('/system-design')) return 'design';
-  if (lowerPath.endsWith('/devops')) return 'devops';
-  if (lowerPath.endsWith('/deploy-chat')) return 'chat';
-
+function getTabFromSearch(search = '') {
   const params = new URLSearchParams(search);
   const queryTab = (params.get('tab') || '').toLowerCase();
-  if (VALID_TABS.has(queryTab)) return queryTab;
-
-  return 'design';
-}
-
-function toStringList(value) {
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => (typeof item === 'string' ? item.trim() : item != null ? String(item) : ''))
-      .filter(Boolean);
-  }
-  if (typeof value === 'string' && value.trim()) {
-    return [value.trim()];
-  }
-  return [];
+  return VALID_TABS.has(queryTab) ? queryTab : 'design';
 }
 
 function toArray(value) {
@@ -75,7 +57,12 @@ function toArray(value) {
 }
 
 function isAbortError(err) {
-  return err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.message === 'canceled';
+  return (
+    err?.code === 'ERR_CANCELED' ||
+    err?.name === 'AbortError' ||
+    err?.name === 'CanceledError' ||
+    err?.message === 'canceled'
+  );
 }
 
 function isSafeHttpUrl(url) {
@@ -129,7 +116,7 @@ const StackPill = ({ label, tone = 'neutral' }) => {
         ? {
             color: 'var(--teal)',
             background: 'var(--teal-soft)',
-            border: '1px solid color-mix(in srgb, var(--teal) 26%, transparent)',
+            border: '1px solid var(--teal-border)',
           }
         : {
             color: 'var(--text-2)',
@@ -163,11 +150,9 @@ function GitHubRepoHubContent({ repoId }) {
   const navigate = useNavigate();
   const toast = useToast();
 
-  // Derive active tab directly from URL pathname or ?tab= query param
-  const tab = useMemo(
-    () => getTabFromLocation(location.pathname, location.search),
-    [location.pathname, location.search]
-  );
+  // Derive active tab directly from ?tab= query param
+  const tab = useMemo(() => getTabFromSearch(location.search), [location.search]);
+  const encodedRepoId = useMemo(() => encodeURIComponent(String(repoId ?? '')), [repoId]);
 
   const [repo, setRepo] = useState(null);
   const [fetching, setFetching] = useState(true);
@@ -200,15 +185,19 @@ function GitHubRepoHubContent({ repoId }) {
   const sdAbortRef = useRef(null);
   const doAbortRef = useRef(null);
   const chatAbortRef = useRef(null);
+  const autoGenInFlightRef = useRef(false);
+  const sdInFlightRef = useRef(false);
+  const doInFlightRef = useRef(false);
+  const chatInFlightRef = useRef(false);
 
   const handleSelectTab = useCallback(
     (nextTab) => {
       if (!VALID_TABS.has(nextTab)) return;
       const params = new URLSearchParams(location.search);
       params.set('tab', nextTab);
-      navigate(`/github/${repoId}?${params.toString()}`, { replace: true });
+      navigate(`/github/${encodedRepoId}?${params.toString()}`, { replace: true });
     },
-    [location.search, navigate, repoId]
+    [encodedRepoId, location.search, navigate]
   );
 
   const handleTabKeyDown = useCallback(
@@ -239,10 +228,13 @@ function GitHubRepoHubContent({ repoId }) {
     setError('');
 
     try {
-      const { data } = await apiClient.get(`/github/repos/${targetRepoId}`, {
-        cache: false,
-        signal: controller.signal,
-      });
+      const { data } = await apiClient.get(
+        `/github/repos/${encodeURIComponent(String(targetRepoId ?? ''))}`,
+        {
+          cache: false,
+          signal: controller.signal,
+        }
+      );
       if (repoEpochRef.current !== epoch || controller.signal.aborted) return;
 
       const r = data?.data || null;
@@ -255,7 +247,7 @@ function GitHubRepoHubContent({ repoId }) {
       setDoResult(r.devopsPipeline || null);
       setMessages([buildGreeting(r.fullName || r.name)]);
     } catch (err) {
-      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      if (isAbortError(err) || controller.signal.aborted || repoEpochRef.current !== epoch) return;
       setError(err?.message || 'Failed to load repository.');
     } finally {
       if (repoEpochRef.current === epoch && repoAbortRef.current === controller) {
@@ -271,7 +263,7 @@ function GitHubRepoHubContent({ repoId }) {
     repoAbortRef.current = controller;
 
     apiClient
-      .get(`/github/repos/${repoId}`, {
+      .get(`/github/repos/${encodedRepoId}`, {
         cache: false,
         signal: controller.signal,
       })
@@ -288,7 +280,7 @@ function GitHubRepoHubContent({ repoId }) {
         setMessages([buildGreeting(r.fullName || r.name)]);
       })
       .catch((err) => {
-        if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+        if (isAbortError(err) || controller.signal.aborted || repoEpochRef.current !== epoch) return;
         setError(err?.message || 'Failed to load repository.');
       })
       .finally(() => {
@@ -300,22 +292,29 @@ function GitHubRepoHubContent({ repoId }) {
     return () => {
       repoEpochRef.current += 1;
       chatSeqRef.current += 1;
+      autoGenInFlightRef.current = false;
+      sdInFlightRef.current = false;
+      doInFlightRef.current = false;
+      chatInFlightRef.current = false;
       controller.abort();
       genAbortRef.current?.abort();
       sdAbortRef.current?.abort();
       doAbortRef.current?.abort();
       chatAbortRef.current?.abort();
     };
-  }, [repoId]);
+  }, [encodedRepoId]);
 
   // Explicit user-triggered auto-generate (never burns quota automatically on mount)
   const handleAutoGenerate = async () => {
-    if (autoGenerating || sdLoading || doLoading) return;
+    if (autoGenInFlightRef.current || sdInFlightRef.current || doInFlightRef.current) return;
     const epoch = repoEpochRef.current;
 
     genAbortRef.current?.abort();
     const controller = new AbortController();
     genAbortRef.current = controller;
+    autoGenInFlightRef.current = true;
+    sdInFlightRef.current = true;
+    doInFlightRef.current = true;
 
     setAutoGenerating(true);
     setSdLoading(true);
@@ -325,7 +324,7 @@ function GitHubRepoHubContent({ repoId }) {
 
     try {
       const { data } = await apiClient.post(
-        `/github/repos/${repoId}/auto-generate`,
+        `/github/repos/${encodedRepoId}/auto-generate`,
         {},
         { cache: false, signal: controller.signal }
       );
@@ -360,12 +359,17 @@ function GitHubRepoHubContent({ repoId }) {
         toast.error('Generation failed. Please retry.');
       }
     } catch (err) {
-      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      if (isAbortError(err) || controller.signal.aborted || repoEpochRef.current !== epoch) return;
       const msg = err?.message || 'Failed to generate repository analysis.';
       setSdError(msg);
       setDoError(msg);
       toast.error(msg);
     } finally {
+      if (genAbortRef.current === controller) {
+        autoGenInFlightRef.current = false;
+        sdInFlightRef.current = false;
+        doInFlightRef.current = false;
+      }
       if (repoEpochRef.current === epoch && genAbortRef.current === controller) {
         setAutoGenerating(false);
         setSdLoading(false);
@@ -376,19 +380,20 @@ function GitHubRepoHubContent({ repoId }) {
 
   // Individual regeneration — preserves previous results until new result arrives or fails
   const regenSD = async () => {
-    if (sdLoading) return;
+    if (sdInFlightRef.current || autoGenInFlightRef.current) return;
     const epoch = repoEpochRef.current;
 
     sdAbortRef.current?.abort();
     const controller = new AbortController();
     sdAbortRef.current = controller;
+    sdInFlightRef.current = true;
 
     setSdLoading(true);
     setSdError('');
 
     try {
       const { data } = await apiClient.post(
-        `/github/repos/${repoId}/system-design`,
+        `/github/repos/${encodedRepoId}/system-design`,
         {},
         { cache: false, signal: controller.signal }
       );
@@ -402,11 +407,14 @@ function GitHubRepoHubContent({ repoId }) {
         toast.success('System design generated.');
       }
     } catch (err) {
-      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      if (isAbortError(err) || controller.signal.aborted || repoEpochRef.current !== epoch) return;
       const msg = err?.message || 'Failed to generate system design.';
       setSdError(msg);
       toast.error(msg);
     } finally {
+      if (sdAbortRef.current === controller) {
+        sdInFlightRef.current = false;
+      }
       if (repoEpochRef.current === epoch && sdAbortRef.current === controller) {
         setSdLoading(false);
       }
@@ -414,19 +422,20 @@ function GitHubRepoHubContent({ repoId }) {
   };
 
   const regenDO = async () => {
-    if (doLoading) return;
+    if (doInFlightRef.current || autoGenInFlightRef.current) return;
     const epoch = repoEpochRef.current;
 
     doAbortRef.current?.abort();
     const controller = new AbortController();
     doAbortRef.current = controller;
+    doInFlightRef.current = true;
 
     setDoLoading(true);
     setDoError('');
 
     try {
       const { data } = await apiClient.post(
-        `/github/repos/${repoId}/devops`,
+        `/github/repos/${encodedRepoId}/devops`,
         {},
         { cache: false, signal: controller.signal }
       );
@@ -440,33 +449,45 @@ function GitHubRepoHubContent({ repoId }) {
         toast.success('DevOps configuration generated.');
       }
     } catch (err) {
-      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      if (isAbortError(err) || controller.signal.aborted || repoEpochRef.current !== epoch) return;
       const msg = err?.message || 'Failed to generate DevOps configuration.';
       setDoError(msg);
       toast.error(msg);
     } finally {
+      if (doAbortRef.current === controller) {
+        doInFlightRef.current = false;
+      }
       if (repoEpochRef.current === epoch && doAbortRef.current === controller) {
         setDoLoading(false);
       }
     }
   };
 
-  // Scroll chat to bottom when messages change
+  // Scroll chat to bottom when messages change (honoring prefers-reduced-motion)
   useEffect(() => {
     if (tab === 'chat') {
-      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      bottomRef.current?.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth' });
     }
   }, [messages, chatLoading, tab]);
 
   const sendMessage = async (textOverride, retryMessageId = null) => {
     const raw = textOverride !== undefined ? textOverride : chatInput;
     const msg = String(raw || '').trim();
-    if (!msg || chatLoading || !repo) return;
+    if (!msg || chatInFlightRef.current || !repo) return;
 
     if (msg.length > MAX_CHAT_LENGTH) {
       setChatError(`Message must be ${MAX_CHAT_LENGTH} characters or fewer.`);
       return;
     }
+
+    const retryIdx = retryMessageId
+      ? messages.findIndex((m) => m.id === retryMessageId)
+      : -1;
+    if (retryMessageId && (retryIdx === -1 || retryIdx !== messages.length - 1)) return;
 
     const epoch = repoEpochRef.current;
     const seq = ++chatSeqRef.current;
@@ -474,27 +495,41 @@ function GitHubRepoHubContent({ repoId }) {
     chatAbortRef.current?.abort();
     const controller = new AbortController();
     chatAbortRef.current = controller;
+    chatInFlightRef.current = true;
 
-    // Exclude greeting and failed turns from history sent to backend
-    const baseMessages = retryMessageId
-      ? messages.filter((m) => m.id !== retryMessageId)
-      : messages;
-    const historyPayload = baseMessages
+    // Exclude greeting and failed turns; truncate to backend limits (20 turns, 4000 chars each)
+    const priorMessages = retryMessageId ? messages.slice(0, retryIdx) : messages;
+    const historyPayload = priorMessages
       .filter((m) => !m.isGreeting && !m.failed && (m.role === 'user' || m.role === 'assistant'))
-      .map(({ role, content }) => ({ role, content }));
+      .slice(-20)
+      .map(({ role, content }) => ({
+        role,
+        content: String(content ?? '').slice(0, 4000),
+      }));
 
-    const pendingUserMsg = makeMsg('user', msg);
+    const activeMsg = retryMessageId
+      ? { ...messages[retryIdx], failed: false, errorText: undefined }
+      : makeMsg('user', msg);
+    const activeMsgId = activeMsg.id;
 
     if (textOverride === undefined && !retryMessageId) {
       setChatInput('');
     }
     setChatError('');
-    setMessages([...baseMessages, pendingUserMsg]);
+    if (retryMessageId) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === retryMessageId ? { ...m, failed: false, errorText: undefined } : m
+        )
+      );
+    } else {
+      setMessages((prev) => [...prev, activeMsg]);
+    }
     setChatLoading(true);
 
     try {
       const { data } = await apiClient.post(
-        `/github/repos/${repoId}/deploy-chat`,
+        `/github/repos/${encodedRepoId}/deploy-chat`,
         {
           message: msg,
           history: historyPayload,
@@ -508,11 +543,16 @@ function GitHubRepoHubContent({ repoId }) {
       ) {
         return;
       }
-      const reply = data?.data?.reply || 'No response received. Please retry.';
+      const rawReply = data?.data?.reply;
+      const reply =
+        typeof rawReply === 'string' && rawReply.trim()
+          ? rawReply
+          : toDisplayText(rawReply) || 'No response received. Please retry.';
       setMessages((prev) => [...prev, makeMsg('assistant', reply)]);
     } catch (err) {
       if (
         isAbortError(err) ||
+        controller.signal.aborted ||
         repoEpochRef.current !== epoch ||
         chatSeqRef.current !== seq
       ) {
@@ -520,9 +560,12 @@ function GitHubRepoHubContent({ repoId }) {
       }
       const errText = err?.message || 'Failed to send message. Please retry.';
       setMessages((prev) =>
-        prev.map((m) => (m.id === pendingUserMsg.id ? { ...m, failed: true, errorText: errText } : m))
+        prev.map((m) => (m.id === activeMsgId ? { ...m, failed: true, errorText: errText } : m))
       );
     } finally {
+      if (chatAbortRef.current === controller) {
+        chatInFlightRef.current = false;
+      }
       if (repoEpochRef.current === epoch && chatSeqRef.current === seq) {
         setChatLoading(false);
         inputRef.current?.focus();
@@ -532,6 +575,7 @@ function GitHubRepoHubContent({ repoId }) {
 
   const handleClearChat = useCallback(() => {
     chatSeqRef.current += 1;
+    chatInFlightRef.current = false;
     chatAbortRef.current?.abort();
     setChatLoading(false);
     setChatError('');
@@ -541,6 +585,8 @@ function GitHubRepoHubContent({ repoId }) {
   }, [repo]);
 
   // Derived safe fields for System Design
+  const sdTitle = useMemo(() => toDisplayText(sdResult?.title).trim(), [sdResult]);
+  const sdOverview = useMemo(() => toDisplayText(sdResult?.overview).trim(), [sdResult]);
   const sdDetectedStack = useMemo(() => toStringList(sdResult?.detectedStack), [sdResult]);
   const sdComponents = useMemo(
     () => toArray(sdResult?.components).filter((c) => c && typeof c === 'object'),
@@ -549,7 +595,7 @@ function GitHubRepoHubContent({ repoId }) {
   const sdTechStackEntries = useMemo(() => {
     const raw = sdResult?.techStack;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
-    return Object.entries(raw).map(([layer, techs]) => [layer, toStringList(techs)]);
+    return Object.entries(raw).map(([layer, techs]) => [toDisplayText(layer) || layer, toStringList(techs)]);
   }, [sdResult]);
   const sdScalabilityNotes = useMemo(() => toStringList(sdResult?.scalabilityNotes), [sdResult]);
   const sdImprovements = useMemo(() => toStringList(sdResult?.improvements), [sdResult]);
@@ -594,7 +640,7 @@ function GitHubRepoHubContent({ repoId }) {
             className="btn-secondary"
             style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', textDecoration: 'none' }}
           >
-            <ArrowLeft size={13} />
+            <ArrowLeft size={13} aria-hidden="true" />
             Back to GitHub Repositories
           </Link>
         </div>
@@ -603,9 +649,23 @@ function GitHubRepoHubContent({ repoId }) {
   }
 
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
+    <div
+      style={{
+        maxWidth: 1200,
+        margin: '0 auto',
+        ...(tab === 'chat'
+          ? {
+              display: 'flex',
+              flexDirection: 'column',
+              height: '100%',
+              maxHeight: 'calc(100dvh - var(--topbar-height))',
+              minHeight: 0,
+            }
+          : {}),
+      }}
+    >
       {/* Breadcrumb */}
-      <nav aria-label="Breadcrumb" style={{ marginBottom: '0.75rem' }}>
+      <nav aria-label="Breadcrumb" style={{ marginBottom: '0.75rem', flexShrink: 0 }}>
         <ol
           style={{
             display: 'flex',
@@ -618,7 +678,7 @@ function GitHubRepoHubContent({ repoId }) {
             color: 'var(--text-3)',
           }}
         >
-          <li>
+          <li style={{ flexShrink: 0 }}>
             <Link
               to="/github"
               style={{
@@ -633,7 +693,7 @@ function GitHubRepoHubContent({ repoId }) {
               GitHub Repositories
             </Link>
           </li>
-          <li aria-hidden="true" style={{ color: 'var(--text-4)' }}>
+          <li aria-hidden="true" style={{ color: 'var(--text-4)', flexShrink: 0 }}>
             /
           </li>
           <li
@@ -646,6 +706,7 @@ function GitHubRepoHubContent({ repoId }) {
               overflow: 'hidden',
               textOverflow: 'ellipsis',
               whiteSpace: 'nowrap',
+              minWidth: 0,
             }}
           >
             {repo.fullName || repo.name}
@@ -653,7 +714,8 @@ function GitHubRepoHubContent({ repoId }) {
         </ol>
       </nav>
 
-      <PageHeader
+      <div style={{ flexShrink: 0 }}>
+        <PageHeader
         eyebrow="Repository Workspace"
         icon={GitBranch}
         iconTone="ink"
@@ -703,7 +765,8 @@ function GitHubRepoHubContent({ repoId }) {
             )}
           </div>
         }
-      />
+        />
+      </div>
 
       {/* Ready-state card when neither artifact exists yet (no silent auto-burn!) */}
       {!sdDone && !doDone && !sdLoading && !doLoading && !autoGenerating && (
@@ -719,6 +782,7 @@ function GitHubRepoHubContent({ repoId }) {
             justifyContent: 'space-between',
             gap: '1rem',
             flexWrap: 'wrap',
+            flexShrink: 0,
           }}
         >
           <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', flex: '1 1 280px' }}>
@@ -784,6 +848,7 @@ function GitHubRepoHubContent({ repoId }) {
             alignItems: 'center',
             gap: '0.75rem',
             flexWrap: 'wrap',
+            flexShrink: 0,
           }}
         >
           <span className="spinner spinner-sm" aria-hidden="true" />
@@ -859,13 +924,8 @@ function GitHubRepoHubContent({ repoId }) {
       <div
         role="tablist"
         aria-label="Repository analysis views"
-        style={{
-          display: 'flex',
-          gap: '0.25rem',
-          marginBottom: '1.25rem',
-          borderBottom: '1px solid var(--border)',
-          overflowX: 'auto',
-        }}
+        className="tabs"
+        style={{ flexShrink: 0 }}
       >
         {TABS.map(({ key, label, icon: Icon }, idx) => {
           const isActive = tab === key;
@@ -886,27 +946,12 @@ function GitHubRepoHubContent({ repoId }) {
               tabIndex={isActive ? 0 : -1}
               onClick={() => handleSelectTab(key)}
               onKeyDown={(e) => handleTabKeyDown(e, idx)}
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '0.45rem',
-                padding: '0.625rem 1rem',
-                background: 'none',
-                border: 'none',
-                borderBottom: `2px solid ${isActive ? 'var(--accent)' : 'transparent'}`,
-                color: isActive ? 'var(--text-1)' : 'var(--text-3)',
-                fontSize: '0.825rem',
-                fontWeight: isActive ? 600 : 500,
-                fontFamily: 'inherit',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                marginBottom: -1,
-              }}
+              className={isActive ? 'tab active' : 'tab'}
             >
               {loading ? (
                 <span className="spinner spinner-sm" style={{ width: 12, height: 12 }} aria-hidden="true" />
               ) : (
-                <Icon size={14} color={isActive ? 'var(--accent)' : 'currentColor'} aria-hidden="true" />
+                <Icon size={14} aria-hidden="true" />
               )}
               {label}
               {done && !loading && (
@@ -1006,85 +1051,87 @@ function GitHubRepoHubContent({ repoId }) {
 
           {sdResult && (
             <>
-              {/* Title & Overview */}
-              {(sdResult.title || sdResult.overview || sdDetectedStack.length > 0) && (
-                <section
+              {/* Title & Overview — always render header + Regenerate even on partial JSON */}
+              <section
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 12,
+                  padding: '1.25rem',
+                }}
+              >
+                <div
                   style={{
-                    background: 'var(--bg-surface)',
-                    border: '1px solid var(--border)',
-                    borderRadius: 12,
-                    padding: '1.25rem',
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    justifyContent: 'space-between',
+                    gap: '1rem',
+                    flexWrap: 'wrap',
                   }}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'flex-start',
-                      justifyContent: 'space-between',
-                      gap: '1rem',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <div style={{ flex: '1 1 320px', minWidth: 0 }}>
-                      <SectionLabel>Architecture Summary</SectionLabel>
-                      {typeof sdResult.title === 'string' && sdResult.title.trim() && (
-                        <h2
-                          style={{
-                            fontSize: '1.15rem',
-                            fontWeight: 700,
-                            color: 'var(--text-1)',
-                            fontFamily: 'var(--font-display)',
-                            marginBottom: '0.5rem',
-                          }}
-                        >
-                          {sdResult.title}
-                        </h2>
-                      )}
-                      {typeof sdResult.overview === 'string' && sdResult.overview.trim() && (
-                        <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.7 }}>
-                          {sdResult.overview}
-                        </p>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={regenSD}
-                      disabled={sdLoading || autoGenerating}
-                      className="btn-secondary"
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.4rem',
-                        flexShrink: 0,
-                      }}
-                    >
-                      {sdLoading ? (
-                        <>
-                          <span className="spinner spinner-sm" aria-hidden="true" />
-                          Regenerating…
-                        </>
-                      ) : (
-                        <>
-                          <RefreshCw size={13} aria-hidden="true" />
-                          Regenerate
-                        </>
-                      )}
-                    </button>
+                  <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+                    <SectionLabel>Architecture Summary</SectionLabel>
+                    {sdTitle && (
+                      <h2
+                        style={{
+                          fontSize: '1.15rem',
+                          fontWeight: 700,
+                          color: 'var(--text-1)',
+                          fontFamily: 'var(--font-display)',
+                          marginBottom: '0.5rem',
+                        }}
+                      >
+                        {sdTitle}
+                      </h2>
+                    )}
+                    {sdOverview ? (
+                      <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.7 }}>
+                        {sdOverview}
+                      </p>
+                    ) : !sdTitle ? (
+                      <p style={{ fontSize: '0.825rem', color: 'var(--text-3)', lineHeight: 1.6 }}>
+                        Partial architecture output received. Regenerate to refresh the full blueprint.
+                      </p>
+                    ) : null}
                   </div>
 
-                  {sdDetectedStack.length > 0 && (
-                    <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-sub)' }}>
-                      <SectionLabel>Detected Stack</SectionLabel>
-                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
-                        {sdDetectedStack.map((item, idx) => (
-                          <StackPill key={`${item}-${idx}`} label={item} tone="accent" />
-                        ))}
-                      </div>
+                  <button
+                    type="button"
+                    onClick={regenSD}
+                    disabled={sdLoading || autoGenerating}
+                    className="btn-secondary"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '0.4rem',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {sdLoading ? (
+                      <>
+                        <span className="spinner spinner-sm" aria-hidden="true" />
+                        Regenerating…
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw size={13} aria-hidden="true" />
+                        Regenerate
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {sdDetectedStack.length > 0 && (
+                  <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-sub)' }}>
+                    <SectionLabel>Detected Stack</SectionLabel>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                      {sdDetectedStack.map((item, idx) => (
+                        <StackPill key={`${item}-${idx}`} label={item} tone="accent" />
+                      ))}
                     </div>
-                  )}
-                </section>
-              )}
+                  </div>
+                )}
+              </section>
 
               {/* Mermaid Diagram */}
               {typeof sdResult.mermaidDiagram === 'string' && sdResult.mermaidDiagram.trim() && (
@@ -1096,32 +1143,10 @@ function GitHubRepoHubContent({ repoId }) {
                     padding: '1.25rem',
                   }}
                 >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: '0.75rem',
-                      marginBottom: '0.75rem',
-                      flexWrap: 'wrap',
-                    }}
-                  >
-                    <p
-                      style={{
-                        fontSize: '0.66rem',
-                        fontWeight: 700,
-                        color: 'var(--text-3)',
-                        textTransform: 'uppercase',
-                        letterSpacing: '0.09em',
-                      }}
-                    >
-                      Architecture Diagram
-                    </p>
-                    <CopyButton text={sdResult.mermaidDiagram} label="Copy Mermaid" size={13} />
-                  </div>
+                  <SectionLabel>Architecture Diagram</SectionLabel>
                   <MermaidDiagram
                     source={sdResult.mermaidDiagram}
-                    title={sdResult.title || `${repo.fullName || 'Repository'} Architecture`}
+                    title={sdTitle || `${repo.fullName || 'Repository'} Architecture`}
                     height={460}
                     showEditorLink
                   />
@@ -1146,58 +1171,64 @@ function GitHubRepoHubContent({ repoId }) {
                       gap: '0.75rem',
                     }}
                   >
-                    {sdComponents.map((comp, idx) => (
-                      <div
-                        key={`${comp.name || 'comp'}-${idx}`}
-                        style={{
-                          background: 'var(--bg-elevated)',
-                          border: '1px solid var(--border)',
-                          borderRadius: 10,
-                          padding: '0.9rem',
-                        }}
-                      >
-                        <p style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-1)' }}>
-                          {comp.name || `Component ${idx + 1}`}
-                        </p>
-                        {comp.type && (
-                          <p
-                            style={{
-                              fontSize: '0.62rem',
-                              color: 'var(--accent)',
-                              textTransform: 'uppercase',
-                              letterSpacing: '0.06em',
-                              fontWeight: 700,
-                              marginTop: '0.2rem',
-                              marginBottom: '0.45rem',
-                            }}
-                          >
-                            {comp.type}
+                    {sdComponents.map((comp, idx) => {
+                      const compName = toDisplayText(comp.name).trim() || `Component ${idx + 1}`;
+                      const compType = toDisplayText(comp.type).trim();
+                      const compDesc = toDisplayText(comp.description).trim();
+                      const compTech = toDisplayText(comp.technology).trim();
+                      return (
+                        <div
+                          key={`${compName}-${idx}`}
+                          style={{
+                            background: 'var(--bg-elevated)',
+                            border: '1px solid var(--border)',
+                            borderRadius: 10,
+                            padding: '0.9rem',
+                          }}
+                        >
+                          <p style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-1)' }}>
+                            {compName}
                           </p>
-                        )}
-                        {comp.description && (
-                          <p style={{ fontSize: '0.775rem', color: 'var(--text-3)', lineHeight: 1.55 }}>
-                            {comp.description}
-                          </p>
-                        )}
-                        {comp.technology && (
-                          <code
-                            style={{
-                              display: 'inline-block',
-                              marginTop: '0.5rem',
-                              fontSize: '0.7rem',
-                              color: 'var(--text-2)',
-                              background: 'var(--bg-muted)',
-                              border: '1px solid var(--border)',
-                              padding: '2px 7px',
-                              borderRadius: 6,
-                              fontFamily: 'var(--font-mono)',
-                            }}
-                          >
-                            {comp.technology}
-                          </code>
-                        )}
-                      </div>
-                    ))}
+                          {compType && (
+                            <p
+                              style={{
+                                fontSize: '0.62rem',
+                                color: 'var(--accent)',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.06em',
+                                fontWeight: 700,
+                                marginTop: '0.2rem',
+                                marginBottom: '0.45rem',
+                              }}
+                            >
+                              {compType}
+                            </p>
+                          )}
+                          {compDesc && (
+                            <p style={{ fontSize: '0.775rem', color: 'var(--text-3)', lineHeight: 1.55 }}>
+                              {compDesc}
+                            </p>
+                          )}
+                          {compTech && (
+                            <code
+                              style={{
+                                display: 'inline-block',
+                                marginTop: '0.5rem',
+                                fontSize: '0.7rem',
+                                color: 'var(--text-2)',
+                                background: 'var(--bg-muted)',
+                                border: '1px solid var(--border)',
+                                padding: '2px 7px',
+                                borderRadius: 6,
+                                fontFamily: 'var(--font-mono)',
+                              }}
+                            >
+                              {compTech}
+                            </code>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </section>
               )}
@@ -1543,7 +1574,7 @@ function GitHubRepoHubContent({ repoId }) {
                             height: 22,
                             borderRadius: '50%',
                             background: 'var(--blue-soft)',
-                            border: '1px solid color-mix(in srgb, var(--blue) 28%, transparent)',
+                            border: '1px solid var(--blue-border)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center',
@@ -1567,7 +1598,7 @@ function GitHubRepoHubContent({ repoId }) {
               )}
 
               {/* Config Artifacts */}
-              {doResult.dockerfile && (
+              {typeof doResult.dockerfile === 'string' && doResult.dockerfile.trim() && (
                 <CodeBlock
                   title="Dockerfile"
                   filename="Dockerfile"
@@ -1578,7 +1609,7 @@ function GitHubRepoHubContent({ repoId }) {
                   showDownload
                 />
               )}
-              {doResult.dockerCompose && (
+              {typeof doResult.dockerCompose === 'string' && doResult.dockerCompose.trim() && (
                 <CodeBlock
                   title="docker-compose.yml"
                   filename="docker-compose.yml"
@@ -1589,7 +1620,7 @@ function GitHubRepoHubContent({ repoId }) {
                   showDownload
                 />
               )}
-              {doResult.githubActionsYaml && (
+              {typeof doResult.githubActionsYaml === 'string' && doResult.githubActionsYaml.trim() && (
                 <CodeBlock
                   title=".github/workflows/ci-cd.yml"
                   filename="ci-cd.yml"
@@ -1615,8 +1646,11 @@ function GitHubRepoHubContent({ repoId }) {
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
                     {doEnvVars.map((env, idx) => {
                       const isObj = env && typeof env === 'object';
-                      const keyName = isObj ? env.key || env.name || `VAR_${idx + 1}` : String(env);
-                      const desc = isObj ? env.description : '';
+                      const keyName =
+                        (isObj
+                          ? toDisplayText(env.key).trim() || toDisplayText(env.name).trim()
+                          : toDisplayText(env).trim()) || `VAR_${idx + 1}`;
+                      const desc = isObj ? toDisplayText(env.description).trim() : '';
                       const isRequired = isObj && Boolean(env.required);
 
                       return (
@@ -1659,7 +1693,7 @@ function GitHubRepoHubContent({ repoId }) {
                                 marginLeft: 'auto',
                                 fontSize: '0.64rem',
                                 background: 'var(--red-soft)',
-                                border: '1px solid color-mix(in srgb, var(--red) 28%, transparent)',
+                                border: '1px solid var(--red-border)',
                                 color: 'var(--red)',
                                 padding: '2px 7px',
                                 borderRadius: 99,
@@ -1696,10 +1730,13 @@ function GitHubRepoHubContent({ repoId }) {
                     }}
                   >
                     {doOptions.map((opt, idx) => {
+                      const optPlatform = toDisplayText(opt.platform).trim() || `Option ${idx + 1}`;
+                      const optDesc = toDisplayText(opt.description).trim();
+                      const optCost = toDisplayText(opt.cost).trim();
                       const optSteps = toStringList(opt.steps);
                       return (
                         <div
-                          key={`${opt.platform || 'opt'}-${idx}`}
+                          key={`${optPlatform}-${idx}`}
                           style={{
                             background: 'var(--bg-elevated)',
                             border: '1px solid var(--border)',
@@ -1708,16 +1745,16 @@ function GitHubRepoHubContent({ repoId }) {
                           }}
                         >
                           <p style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--blue)' }}>
-                            {opt.platform || `Option ${idx + 1}`}
+                            {optPlatform}
                           </p>
-                          {opt.description && (
+                          {optDesc && (
                             <p style={{ fontSize: '0.775rem', color: 'var(--text-3)', marginTop: '0.3rem', lineHeight: 1.55 }}>
-                              {opt.description}
+                              {optDesc}
                             </p>
                           )}
-                          {opt.cost && (
+                          {optCost && (
                             <p style={{ fontSize: '0.72rem', color: 'var(--green)', fontWeight: 600, marginTop: '0.4rem' }}>
-                              {opt.cost}
+                              {optCost}
                             </p>
                           )}
                           {optSteps.length > 0 && (
@@ -1786,8 +1823,8 @@ function GitHubRepoHubContent({ repoId }) {
           style={{
             display: 'flex',
             flexDirection: 'column',
-            height: 'calc(100vh - 17rem)',
-            minHeight: 420,
+            flex: 1,
+            minHeight: 360,
           }}
         >
           {/* Chat toolbar */}
@@ -1799,6 +1836,7 @@ function GitHubRepoHubContent({ repoId }) {
               gap: '0.75rem',
               marginBottom: '0.625rem',
               flexWrap: 'wrap',
+              flexShrink: 0,
             }}
           >
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.75rem', color: 'var(--text-3)' }}>
@@ -1840,6 +1878,7 @@ function GitHubRepoHubContent({ repoId }) {
             aria-label="Deploy Assistant conversation"
             style={{
               flex: 1,
+              minHeight: 0,
               overflowY: 'auto',
               background: 'var(--bg-surface)',
               border: '1px solid var(--border)',
@@ -1851,7 +1890,7 @@ function GitHubRepoHubContent({ repoId }) {
               marginBottom: '0.75rem',
             }}
           >
-            {messages.map((msg) => (
+            {messages.map((msg, idx) => (
               <div key={msg.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
                 <MessageBubble message={msg} />
                 {msg.failed && (
@@ -1861,6 +1900,7 @@ function GitHubRepoHubContent({ repoId }) {
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'flex-end',
+                      flexWrap: 'wrap',
                       gap: '0.5rem',
                       fontSize: '0.75rem',
                       color: 'var(--red)',
@@ -1868,23 +1908,27 @@ function GitHubRepoHubContent({ repoId }) {
                     }}
                   >
                     <AlertCircle size={12} aria-hidden="true" />
-                    <span>{msg.errorText || 'Failed to deliver message.'}</span>
-                    <button
-                      type="button"
-                      onClick={() => sendMessage(msg.content, msg.id)}
-                      disabled={chatLoading}
-                      className="btn-secondary"
-                      style={{
-                        padding: '0.2rem 0.6rem',
-                        fontSize: '0.72rem',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '0.3rem',
-                      }}
-                    >
-                      <RefreshCw size={11} aria-hidden="true" />
-                      Retry
-                    </button>
+                    <span style={{ overflowWrap: 'anywhere' }}>
+                      {msg.errorText || 'Failed to deliver message.'}
+                    </span>
+                    {idx === messages.length - 1 && (
+                      <button
+                        type="button"
+                        onClick={() => sendMessage(msg.content, msg.id)}
+                        disabled={chatLoading}
+                        className="btn-secondary"
+                        style={{
+                          padding: '0.2rem 0.6rem',
+                          fontSize: '0.72rem',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '0.3rem',
+                        }}
+                      >
+                        <RefreshCw size={11} aria-hidden="true" />
+                        Retry
+                      </button>
+                    )}
                   </div>
                 )}
               </div>
@@ -1931,7 +1975,7 @@ function GitHubRepoHubContent({ repoId }) {
 
           {/* Starter Suggestions */}
           {!hasAnyNonGreetingMessage && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem', flexShrink: 0 }}>
               {SUGGESTIONS.map((prompt) => (
                 <button
                   key={prompt}
@@ -1947,13 +1991,13 @@ function GitHubRepoHubContent({ repoId }) {
           )}
 
           {chatError && (
-            <div style={{ marginBottom: '0.5rem' }}>
+            <div style={{ marginBottom: '0.5rem', flexShrink: 0 }}>
               <ErrorMessage message={chatError} onDismiss={() => setChatError('')} />
             </div>
           )}
 
           {/* Composer */}
-          <div>
+          <div style={{ flexShrink: 0 }}>
             <label htmlFor="deploy-chat-input" style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-4)', marginBottom: '0.3rem' }}>
               Press Enter to send, Shift+Enter for newline
             </label>
@@ -1964,7 +2008,7 @@ function GitHubRepoHubContent({ repoId }) {
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     sendMessage();
                   }

@@ -104,6 +104,23 @@ const COMPLEXITY_CONFIG = {
   },
 };
 
+const DEFAULT_VERDICT = {
+  color: 'var(--text-2)',
+  bg: 'var(--bg-muted)',
+  border: 'var(--border)',
+  Icon: AlertTriangle,
+};
+
+const VERDICT_LOOKUP = Object.fromEntries(
+  Object.entries(VERDICT_CONFIG).map(([key, cfg]) => [key.toLowerCase(), cfg])
+);
+
+const getVerdictMeta = (value) => {
+  const normalized = toSafeText(value).trim().toLowerCase().replace(/[-_]+/g, ' ');
+  if (!normalized) return DEFAULT_VERDICT;
+  return VERDICT_LOOKUP[normalized] || DEFAULT_VERDICT;
+};
+
 const DEFAULT_COMPLEXITY = {
   color: 'var(--text-2)',
   bg: 'var(--bg-muted)',
@@ -111,14 +128,27 @@ const DEFAULT_COMPLEXITY = {
   label: 'Unspecified migration complexity',
 };
 
+const COMPLEXITY_LOOKUP = Object.fromEntries(
+  Object.entries(COMPLEXITY_CONFIG).map(([key, cfg]) => [key.toLowerCase(), cfg])
+);
+
 const getComplexityMeta = (value) => {
   if (typeof value !== 'string' || !value.trim()) return DEFAULT_COMPLEXITY;
+  const normalized = value.trim().toLowerCase().replace(/[-_]+/g, ' ');
   return (
-    COMPLEXITY_CONFIG[value] || {
+    COMPLEXITY_LOOKUP[normalized] || {
       ...DEFAULT_COMPLEXITY,
-      label: `${value} migration complexity`,
+      label: `${value.trim()} migration complexity`,
     }
   );
+};
+
+const getLocalDateString = () => {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 };
 
 const toSafeText = (value) => {
@@ -177,7 +207,7 @@ const buildSingleAdrMarkdown = (entry, currentSystem) => {
     `# ADR: ${toSafeText(result.scenario || entry?.scenario || 'Architectural Change')}`,
     '',
     `- **Status:** ${toSafeText(result.verdict || 'Under review')}`,
-    `- **Date:** ${new Date().toISOString().slice(0, 10)}`,
+    `- **Date:** ${getLocalDateString()}`,
     `- **Migration Complexity:** ${toSafeText(result.migrationComplexity || 'Unspecified')}`,
     '',
     '## Context',
@@ -270,14 +300,16 @@ const ImpactCard = ({ rawKey, data }) => {
 };
 
 const ResultCard = ({ entryId, result, onExportAdr }) => {
-  const verdictText = toSafeText(result?.verdict) || 'Conditional';
-  const verdictCfg = VERDICT_CONFIG[verdictText] || VERDICT_CONFIG.Conditional;
+  const verdictText = toSafeText(result?.verdict).trim() || 'Under review';
+  const verdictCfg = getVerdictMeta(verdictText);
   const VerdictIcon = verdictCfg.Icon;
   const complexityMeta = getComplexityMeta(result?.migrationComplexity);
   const impactEntries =
     result?.impact && typeof result.impact === 'object' && !Array.isArray(result.impact)
       ? Object.entries(result.impact).filter(([, val]) => val && typeof val === 'object')
       : [];
+  const pros = Array.isArray(result?.pros) ? result.pros : [];
+  const cons = Array.isArray(result?.cons) ? result.cons : [];
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
@@ -365,51 +397,55 @@ const ResultCard = ({ entryId, result, onExportAdr }) => {
       )}
 
       {/* Pros / Cons */}
-      {(Array.isArray(result?.pros) && result.pros.length > 0) || (Array.isArray(result?.cons) && result.cons.length > 0) ? (
-        <div className="grid-2" style={{ gap: '0.875rem' }}>
-          <div
-            style={{
-              background: 'var(--green-soft)',
-              border: '1px solid color-mix(in srgb, var(--green) 28%, transparent)',
-              borderRadius: 'var(--radius, 12px)',
-              padding: '1rem',
-            }}
-          >
-            <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--green)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.625rem' }}>
-              Pros
-            </p>
-            <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
-              {(Array.isArray(result?.pros) ? result.pros : []).map((p, i) => (
-                <li key={`${entryId}-pro-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-                  <CheckCircle size={13} style={{ color: 'var(--green)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
-                  <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{toSafeText(p)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+      {(pros.length > 0 || cons.length > 0) && (
+        <div className={pros.length > 0 && cons.length > 0 ? 'grid-2' : undefined} style={{ gap: '0.875rem' }}>
+          {pros.length > 0 && (
+            <div
+              style={{
+                background: 'var(--green-soft)',
+                border: '1px solid color-mix(in srgb, var(--green) 28%, transparent)',
+                borderRadius: 'var(--radius, 12px)',
+                padding: '1rem',
+              }}
+            >
+              <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--green)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.625rem' }}>
+                Pros
+              </p>
+              <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
+                {pros.map((p, i) => (
+                  <li key={`${entryId}-pro-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                    <CheckCircle size={13} style={{ color: 'var(--green)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{toSafeText(p)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
 
-          <div
-            style={{
-              background: 'var(--red-soft)',
-              border: '1px solid color-mix(in srgb, var(--red) 28%, transparent)',
-              borderRadius: 'var(--radius, 12px)',
-              padding: '1rem',
-            }}
-          >
-            <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--red)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.625rem' }}>
-              Cons
-            </p>
-            <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
-              {(Array.isArray(result?.cons) ? result.cons : []).map((c, i) => (
-                <li key={`${entryId}-con-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-                  <XCircle size={13} style={{ color: 'var(--red)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
-                  <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{toSafeText(c)}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
+          {cons.length > 0 && (
+            <div
+              style={{
+                background: 'var(--red-soft)',
+                border: '1px solid color-mix(in srgb, var(--red) 28%, transparent)',
+                borderRadius: 'var(--radius, 12px)',
+                padding: '1rem',
+              }}
+            >
+              <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--red)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.625rem' }}>
+                Cons
+              </p>
+              <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
+                {cons.map((c, i) => (
+                  <li key={`${entryId}-con-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                    <XCircle size={13} style={{ color: 'var(--red)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                    <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{toSafeText(c)}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
-      ) : null}
+      )}
 
       {/* Migration steps */}
       {Array.isArray(result?.migrationSteps) && result.migrationSteps.length > 0 && (
@@ -506,12 +542,13 @@ export default function WhatIfSimulator() {
   const toast = useToast();
   const [currentSystem, setCurrentSystem] = useState('');
   const [scenario, setScenario] = useState('');
-  const [history, setHistory] = useState([]);
-  const [results, setResults] = useState([]); // [{ id, scenario, result }]
+  const [results, setResults] = useState([]); // [{ id, scenario, systemContext, result }]
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showSystemPanel, setShowSystemPanel] = useState(false);
   const [lastScenario, setLastScenario] = useState('');
+  const [systemUndo, setSystemUndo] = useState(null); // { system, scenario }
+  const [systemIsExample, setSystemIsExample] = useState(false);
 
   const bottomRef = useRef(null);
   const scenarioRef = useRef(null);
@@ -519,6 +556,7 @@ export default function WhatIfSimulator() {
   const entryIdRef = useRef(0);
   const requestSeqRef = useRef(0);
   const abortRef = useRef(null);
+  const inFlightRef = useRef(false);
 
   useEffect(() => {
     if (results.length > 0 && results.length > prevCountRef.current) {
@@ -536,15 +574,19 @@ export default function WhatIfSimulator() {
 
   useEffect(() => {
     return () => {
+      requestSeqRef.current += 1;
+      inFlightRef.current = false;
       abortRef.current?.abort();
     };
   }, []);
 
   const analyze = async (scenarioToAnalyze) => {
     const q = (scenarioToAnalyze ?? scenario).trim();
-    if (!q || loading) return;
+    if (!q || inFlightRef.current || loading) return;
 
+    const trimmedSystem = currentSystem.trim();
     const seq = ++requestSeqRef.current;
+    inFlightRef.current = true;
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
@@ -556,23 +598,26 @@ export default function WhatIfSimulator() {
       const { data } = await apiClient.post(
         '/whatif/analyze',
         {
-          currentSystem,
+          currentSystem: trimmedSystem,
           scenario: q,
-          history: history.slice(-5),
+          history: results.slice(-5).map((entry) => entry.scenario),
         },
         { signal: controller.signal }
       );
       if (seq !== requestSeqRef.current) return;
 
       const payload = data?.data;
-      if (!payload || typeof payload !== 'object') {
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
         throw new Error('Analysis returned an unexpected response. Please try again.');
       }
 
       const id = `sim-${++entryIdRef.current}-${Date.now()}`;
-      setResults((prev) => [...prev, { id, scenario: q, result: payload }]);
-      setHistory((prev) => [...prev, q]);
+      setResults((prev) => [
+        ...prev,
+        { id, scenario: q, systemContext: trimmedSystem, result: payload },
+      ]);
       setScenario('');
+      setSystemUndo(null);
     } catch (err) {
       if (err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.code === 'ERR_CANCELED') {
         return;
@@ -581,33 +626,60 @@ export default function WhatIfSimulator() {
       // Preserve scenario input so users can revise and retry without losing text.
       setError(err?.message || 'Analysis failed. Please try again.');
     } finally {
-      if (seq === requestSeqRef.current) setLoading(false);
+      if (seq === requestSeqRef.current) {
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   };
 
   const reset = () => {
     requestSeqRef.current += 1;
+    inFlightRef.current = false;
     abortRef.current?.abort();
+    abortRef.current = null;
     setLoading(false);
     setCurrentSystem('');
     setScenario('');
-    setHistory([]);
     setResults([]);
     setError('');
     setShowSystemPanel(false);
     setLastScenario('');
+    setSystemUndo(null);
+    setSystemIsExample(false);
     prevCountRef.current = 0;
   };
 
+  const handleSelectExample = (ex) => {
+    if (loading || inFlightRef.current) return;
+    if (!systemIsExample && currentSystem.trim() && currentSystem.trim() !== ex.system.trim()) {
+      setSystemUndo({ system: currentSystem, scenario });
+      toast.info('Example replaced your Current System. Click Undo to restore.');
+    }
+    setScenario(ex.scenario);
+    setCurrentSystem(ex.system);
+    setSystemIsExample(true);
+    scenarioRef.current?.focus();
+  };
+
+  const handleUndoExample = () => {
+    if (!systemUndo) return;
+    setCurrentSystem(systemUndo.system);
+    setScenario(systemUndo.scenario);
+    setSystemIsExample(false);
+    setSystemUndo(null);
+    scenarioRef.current?.focus();
+  };
+
   const exportSingleAdr = (entry) => {
-    const md = buildSingleAdrMarkdown(entry, currentSystem);
+    const md = buildSingleAdrMarkdown(entry, entry?.systemContext);
     const filename = `${sanitizeFilename(`adr-${entry?.result?.scenario || entry?.scenario || 'simulation'}`)}.md`;
     downloadTextFile(md, filename, 'text/markdown');
     toast.success('ADR exported as Markdown.');
   };
 
   const exportSessionAdr = () => {
-    const sections = results.map((entry) => buildSingleAdrMarkdown(entry, currentSystem));
+    const sections = results.map((entry) => buildSingleAdrMarkdown(entry, entry?.systemContext));
     const combined = sections.join('\n---\n\n');
     const filename = `${sanitizeFilename('impact-simulator-adrs')}.md`;
     downloadTextFile(combined, filename, 'text/markdown');
@@ -661,11 +733,8 @@ export default function WhatIfSimulator() {
                   key={ex.id}
                   type="button"
                   className="card-hover"
-                  onClick={() => {
-                    setScenario(ex.scenario);
-                    setCurrentSystem(ex.system);
-                    scenarioRef.current?.focus();
-                  }}
+                  disabled={loading}
+                  onClick={() => handleSelectExample(ex)}
                   style={{
                     textAlign: 'left',
                     padding: '0.875rem 1rem',
@@ -704,12 +773,57 @@ export default function WhatIfSimulator() {
                 {currentSystem.length.toLocaleString()} / {MAX_SYSTEM_LENGTH.toLocaleString()}
               </span>
             </div>
+            {systemUndo && (
+              <div
+                role="status"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '0.5rem',
+                  flexWrap: 'wrap',
+                  padding: '0.5rem 0.75rem',
+                  marginBottom: '0.625rem',
+                  background: 'var(--yellow-soft)',
+                  border: '1px solid color-mix(in srgb, var(--yellow) 30%, transparent)',
+                  borderRadius: 'var(--radius-sm, 8px)',
+                  fontSize: '0.78rem',
+                  color: 'var(--text-1)',
+                }}
+              >
+                <span>Replaced your previous Current System with an example.</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={handleUndoExample}
+                    style={{ minHeight: 30, fontSize: '0.74rem', padding: '0.2rem 0.6rem' }}
+                  >
+                    <RotateCcw size={12} aria-hidden="true" />
+                    Undo
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost"
+                    onClick={() => setSystemUndo(null)}
+                    aria-label="Dismiss undo notice"
+                    style={{ minHeight: 30, fontSize: '0.74rem', padding: '0.2rem 0.5rem' }}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
             <textarea
               id="current-system-input"
               className="input"
               value={currentSystem}
               maxLength={MAX_SYSTEM_LENGTH}
-              onChange={(e) => setCurrentSystem(e.target.value)}
+              onChange={(e) => {
+                setCurrentSystem(e.target.value);
+                setSystemIsExample(false);
+                setSystemUndo(null);
+              }}
               placeholder={'Describe your current architecture, stack, scale, and constraints...\ne.g. MERN stack, 50k daily users, hosted on AWS, PostgreSQL for user data, MongoDB for product catalog'}
               rows={3}
               style={{ minHeight: 92, lineHeight: 1.6 }}
@@ -781,7 +895,7 @@ export default function WhatIfSimulator() {
                 background: 'var(--bg-elevated)',
               }}
             >
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.4rem' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.4rem' }}>
                 <label htmlFor="current-system-edit" style={{ fontSize: '0.74rem', color: 'var(--text-2)', fontWeight: 500 }}>
                   Updated context applies to subsequent simulations
                 </label>
@@ -872,23 +986,26 @@ export default function WhatIfSimulator() {
         style={{
           position: 'sticky',
           bottom: 0,
+          zIndex: 10,
           background: 'var(--bg)',
           borderTop: '1px solid var(--border)',
-          paddingTop: '0.875rem',
-          paddingBottom: '0.5rem',
+          paddingTop: '0.75rem',
+          paddingBottom: '0.75rem',
           marginTop: '1.25rem',
+          boxShadow: '0 2.5rem 0 0 var(--bg)',
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.45rem', flexWrap: 'wrap' }}>
-          <label htmlFor="whatif-scenario-input" style={{ fontSize: '0.74rem', color: 'var(--text-3)', fontWeight: 500 }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.5rem', marginBottom: '0.4rem', flexWrap: 'wrap' }}>
+          <label htmlFor="whatif-scenario-input" style={{ fontSize: '0.74rem', color: 'var(--text-3)', fontWeight: 500, minWidth: 0 }}>
             {results.length > 0
-              ? `${history.length} scenario${history.length === 1 ? '' : 's'} explored · Ask a follow-up (Enter to simulate, Shift+Enter for newline)`
-              : 'Describe a change to simulate (Enter to simulate, Shift+Enter for newline)'}
+              ? `${results.length} scenario${results.length === 1 ? '' : 's'} explored · Follow-up (Enter sends, Shift+Enter newline)`
+              : 'Describe a change (Enter sends, Shift+Enter newline)'}
           </label>
           <span
             style={{
               fontSize: '0.72rem',
               fontFamily: 'var(--font-mono)',
+              flexShrink: 0,
               color:
                 scenario.length >= MAX_SCENARIO_LENGTH
                   ? 'var(--red)'
@@ -901,12 +1018,13 @@ export default function WhatIfSimulator() {
           </span>
         </div>
 
-        <div style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-end' }}>
+        <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap' }}>
           <textarea
             ref={scenarioRef}
             id="whatif-scenario-input"
             className="input"
             value={scenario}
+            disabled={loading}
             maxLength={MAX_SCENARIO_LENGTH}
             rows={2}
             onChange={(e) => setScenario(e.target.value)}
@@ -922,9 +1040,10 @@ export default function WhatIfSimulator() {
                 : 'Ask a follow-up: What if I also add Redis caching?'
             }
             style={{
-              flex: 1,
-              minHeight: 54,
-              maxHeight: 180,
+              flex: '1 1 200px',
+              minWidth: 0,
+              minHeight: 50,
+              maxHeight: 160,
               resize: 'none',
               overflowY: 'auto',
               lineHeight: 1.55,
@@ -935,7 +1054,7 @@ export default function WhatIfSimulator() {
             onClick={() => analyze()}
             disabled={loading || !scenario.trim()}
             className="btn-primary"
-            style={{ minHeight: 54, padding: '0 1.25rem', flexShrink: 0, whiteSpace: 'nowrap' }}
+            style={{ minHeight: 44, height: 50, padding: '0 1rem', flexShrink: 0, marginLeft: 'auto', whiteSpace: 'nowrap' }}
           >
             {loading ? (
               <>

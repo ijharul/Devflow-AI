@@ -100,6 +100,111 @@ if (process.env.NODE_ENV !== 'test') {
   app.use(morgan('dev'));
 }
 
+// Supplemental security headers for every API response
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  next();
+});
+
+// Root route
+app.get('/', (_req, res) => res.json({
+  success: true,
+  message: 'DevFlow AI API is live!',
+  documentation: 'Check /api/health for system status',
+}));
+
+// Health & readiness probes (exempt from global rate limiter)
+app.get('/api/health', (_req, res) => res.json({ success: true, message: 'DevFlow AI API is running' }));
+
+app.get('/api/ready', (_req, res) => {
+  if (mongoose.connection.readyState === 1) {
+    return res.status(200).json({ success: true, status: 'ready' });
+  }
+  return res.status(503).json({ success: false, status: 'not_ready' });
+});
+
+// Rate limiters mounted BEFORE express.json so malformed/oversized floods are throttled
+const AUTH_LIMITED_PATHS = new Set([
+  '/auth/login',
+  '/auth/register',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+]);
+const SKIP_GLOBAL_LIMITER_PATHS = new Set([
+  '/health',
+  '/ready',
+  ...AUTH_LIMITED_PATHS,
+]);
+const normalizeRateLimitPath = (p) => (p || '').toLowerCase().replace(/\/+$/, '') || '/';
+
+// Dedicated auth rate limiters — skipSuccessfulRequests only on login & reset-password
+const loginResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many authentication attempts. Please wait 15 minutes.' },
+  skipSuccessfulRequests: true,
+});
+const forgotPasswordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: false,
+  message: { success: false, message: 'Too many password reset requests. Please wait 15 minutes.' },
+});
+const registerLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skipSuccessfulRequests: false,
+  message: { success: false, message: 'Too many registration attempts. Please try again later.' },
+});
+
+app.use('/api/auth/login', loginResetLimiter);
+app.use('/api/auth/reset-password', loginResetLimiter);
+app.use('/api/auth/forgot-password', forgotPasswordLimiter);
+app.use('/api/auth/register', registerLimiter);
+
+// Global rate limiter (skip health/readiness probes and auth-limited endpoints to avoid duplicate RateLimit-* headers)
+const limiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 100,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => SKIP_GLOBAL_LIMITER_PATHS.has(normalizeRateLimitPath(req.path)),
+  message: { success: false, message: 'Too many requests, please try again later.' },
+});
+app.use('/api/', limiter);
+
+// AI endpoints get a tighter limiter to protect Groq quota (POST requests only)
+const aiLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'AI rate limit reached. Please wait a moment.' },
+});
+const aiPostOnlyLimiter = (req, res, next) => (req.method === 'POST' ? aiLimiter(req, res, next) : next());
+const GITHUB_REPO_AI_PATH_RE = /^\/[^/]+\/(auto-generate|system-design|devops|deploy-chat)\/?$/i;
+const githubRepoAiLimiter = (req, res, next) =>
+  req.method === 'POST' && GITHUB_REPO_AI_PATH_RE.test(req.path) ? aiLimiter(req, res, next) : next();
+
+app.use('/api/system-design', aiPostOnlyLimiter);
+app.use('/api/devops', aiPostOnlyLimiter);
+app.use('/api/chat', aiPostOnlyLimiter);
+app.use('/api/code', aiPostOnlyLimiter);
+// Apply AI limiter only to POST GitHub repo AI operations (excludes /import, GET/DELETE & /auth routes)
+app.use('/api/github/repos', githubRepoAiLimiter);
+app.use('/api/debug', aiPostOnlyLimiter);
+app.use('/api/interview', aiPostOnlyLimiter);
+app.use('/api/whatif', aiPostOnlyLimiter);
+app.use('/api/compare', aiPostOnlyLimiter);
+
 // Body parsing
 app.use(express.json({ limit: '100kb' }));
 
@@ -171,79 +276,8 @@ app.use((req, _res, next) => {
   next();
 });
 
-// Supplemental security headers for every API response
-app.use((_req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-  next();
-});
-
 // Passport (no session — we use JWT)
 app.use(passport.initialize());
-
-// Root route
-app.get('/', (_req, res) => res.json({
-  success: true,
-  message: 'DevFlow AI API is live!',
-  documentation: 'Check /api/health for system status',
-}));
-
-// Health & readiness probes (exempt from global rate limiter)
-app.get('/api/health', (_req, res) => res.json({ success: true, message: 'DevFlow AI API is running' }));
-
-app.get('/api/ready', (_req, res) => {
-  if (mongoose.connection.readyState === 1) {
-    return res.status(200).json({ success: true, status: 'ready' });
-  }
-  return res.status(503).json({ success: false, status: 'not_ready' });
-});
-
-// Dedicated auth rate limiter — stricter to slow brute-force attempts
-const authLimiter = rateLimit({
-  windowMs: 15 * 60 * 1000,
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: 'Too many authentication attempts. Please wait 15 minutes.' },
-  skipSuccessfulRequests: true,
-});
-app.use('/api/auth/login', authLimiter);
-app.use('/api/auth/register', authLimiter);
-app.use('/api/auth/forgot-password', authLimiter);
-app.use('/api/auth/reset-password', authLimiter);
-
-// Global rate limiter (skip health/readiness probes)
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 100,
-  standardHeaders: true,
-  legacyHeaders: false,
-  skip: (req) => req.path === '/health' || req.path === '/ready',
-  message: { success: false, message: 'Too many requests, please try again later.' },
-});
-app.use('/api/', limiter);
-
-// AI endpoints get a tighter limiter to protect Groq quota (POST requests only)
-const aiLimiter = rateLimit({
-  windowMs: 60 * 1000, // 1 minute
-  max: 10,
-  standardHeaders: true,
-  legacyHeaders: false,
-  message: { success: false, message: 'AI rate limit reached. Please wait a moment.' },
-});
-const aiPostOnlyLimiter = (req, res, next) => (req.method === 'POST' ? aiLimiter(req, res, next) : next());
-
-app.use('/api/system-design', aiPostOnlyLimiter);
-app.use('/api/devops', aiPostOnlyLimiter);
-app.use('/api/chat', aiPostOnlyLimiter);
-app.use('/api/code', aiPostOnlyLimiter);
-// Apply AI limiter only to POST GitHub repo AI operations (excludes GET & /auth routes)
-app.use('/api/github/repos', aiPostOnlyLimiter);
-app.use('/api/debug', aiPostOnlyLimiter);
-app.use('/api/interview', aiPostOnlyLimiter);
-app.use('/api/whatif', aiPostOnlyLimiter);
-app.use('/api/compare', aiPostOnlyLimiter);
 
 // Routes
 app.use('/api/auth', authRoutes);

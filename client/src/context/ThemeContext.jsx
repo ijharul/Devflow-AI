@@ -1,6 +1,10 @@
 import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 
 const STORAGE_KEY = 'devflow_theme';
+const THEME_COLORS = {
+  light: '#F8F9FA',
+  dark: '#1F2329',
+};
 const ThemeContext = createContext(null);
 
 function normalizeTheme(value) {
@@ -22,6 +26,13 @@ export function ThemeProvider({ children }) {
   useEffect(() => {
     if (typeof document !== 'undefined') {
       document.documentElement.dataset.theme = theme;
+      const metas = document.querySelectorAll('meta[name="theme-color"]');
+      if (metas && metas.length > 0) {
+        const color = THEME_COLORS[theme] || THEME_COLORS.light;
+        metas.forEach((meta) => {
+          meta.setAttribute('content', color);
+        });
+      }
     }
     try {
       if (typeof localStorage !== 'undefined') {

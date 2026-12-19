@@ -20,7 +20,12 @@ import {
   ArrowRight,
   Clock,
   Search,
+  AlertCircle,
 } from 'lucide-react';
+
+const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 
 const CORE_TOOLS_COUNT = 10;
 
@@ -37,7 +42,7 @@ const ENGINEERING_TOOLS = [
     index: '02',
     to: '/devops',
     icon: Container,
-    title: 'DevOps',
+    title: 'DevOps Configs',
     desc: 'Produce Dockerfiles, Compose stacks, CI/CD workflows, and deployment checklists.',
     tone: 'blue',
   },
@@ -45,7 +50,7 @@ const ENGINEERING_TOOLS = [
     index: '03',
     to: '/chat',
     icon: MessageSquare,
-    title: 'Technical Chat',
+    title: 'Assistant',
     desc: 'Work through architecture questions, incident debugging, and delivery patterns.',
     tone: 'teal',
   },
@@ -53,7 +58,7 @@ const ENGINEERING_TOOLS = [
     index: '04',
     to: '/code-analyzer',
     icon: Code2,
-    title: 'Code Analyzer',
+    title: 'Code Review',
     desc: 'Review pasted code for structural patterns, risks, and targeted refactors.',
     tone: 'yellow',
   },
@@ -80,7 +85,7 @@ const ARCHITECTURE_TOOLS = [
     index: '07',
     to: '/whatif',
     icon: FlaskConical,
-    title: 'What-if Simulator',
+    title: 'Impact Simulator',
     desc: 'Stress-test architectural changes before committing to a migration path.',
     tone: 'accent',
   },
@@ -88,7 +93,7 @@ const ARCHITECTURE_TOOLS = [
     index: '08',
     to: '/compare',
     icon: GitCompare,
-    title: 'Arch Comparison',
+    title: 'Compare Designs',
     desc: 'Evaluate two system designs side by side across operational dimensions.',
     tone: 'blue',
   },
@@ -96,7 +101,7 @@ const ARCHITECTURE_TOOLS = [
     index: '09',
     to: '/interview',
     icon: GraduationCap,
-    title: 'Interview Practice',
+    title: 'Interview Prep',
     desc: 'Rehearse system design prompts with structured hints, rubrics, and review.',
     tone: 'yellow',
   },
@@ -115,7 +120,7 @@ const TONE_STYLES = {
 const HISTORY_META = {
   'system-design': { label: 'System Design', icon: Network, tone: 'accent' },
   'devops':        { label: 'DevOps',        icon: Container, tone: 'blue' },
-  'chat':          { label: 'Technical Chat', icon: MessageSquare, tone: 'teal' },
+  'chat':          { label: 'Chat',          icon: MessageSquare, tone: 'teal' },
   'code-analyzer': { label: 'Code Analysis', icon: Code2, tone: 'yellow' },
   'error-debug':   { label: 'Error Debug',   icon: Bug, tone: 'red' },
   'interview':     { label: 'Interview',     icon: GraduationCap, tone: 'yellow' },
@@ -144,7 +149,9 @@ function formatDate(iso) {
 }
 
 function triggerQuickJump() {
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }));
+  window.dispatchEvent(
+    new KeyboardEvent('keydown', { key: 'k', ctrlKey: !IS_MAC, metaKey: IS_MAC, bubbles: true })
+  );
 }
 
 function SectionHeading({ label, meta }) {
@@ -188,9 +195,6 @@ function MetricCard({ label, value, icon: Icon, to, loading }) {
     <div
       className={to ? 'card card-hover' : 'card'}
       style={{
-        background: 'var(--bg-surface)',
-        border: '1px solid var(--border)',
-        borderRadius: 'var(--radius-lg)',
         padding: '1.125rem 1.25rem',
         display: 'flex',
         flexDirection: 'column',
@@ -247,9 +251,6 @@ function ToolCard({ index, to, icon: Icon, title, desc, tone }) {
       <article
         className="card card-hover"
         style={{
-          background: 'var(--bg-surface)',
-          border: '1px solid var(--border)',
-          borderRadius: 'var(--radius-lg)',
           padding: '1.375rem',
           display: 'flex',
           flexDirection: 'column',
@@ -341,11 +342,18 @@ export default function Home() {
 
   const [snapshot, setSnapshot] = useState({
     loading: true,
+    error: null,
     totalRuns: null,
     starredCount: null,
     reposCount: null,
     recentRuns: [],
   });
+  const [retryCount, setRetryCount] = useState(0);
+
+  const handleRetry = () => {
+    setSnapshot((prev) => ({ ...prev, loading: true, error: null }));
+    setRetryCount((count) => count + 1);
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -353,16 +361,17 @@ export default function Home() {
 
     async function loadSnapshot() {
       const [historyRes, starredRes, reposRes] = await Promise.allSettled([
-        apiClient.get('/history?limit=5', { cache: false, signal: controller.signal }),
+        apiClient.get('/history?limit=5&sort=recent', { cache: false, signal: controller.signal }),
         apiClient.get('/history?starred=true&limit=1', { cache: false, signal: controller.signal }),
         apiClient.get('/github/repos', { cache: false, signal: controller.signal }),
       ]);
 
-      if (cancelled) return;
+      if (cancelled || controller.signal.aborted) return;
 
       let totalRuns = null;
       let recentRuns = [];
       let derivedStarred = null;
+      let historyError = null;
 
       if (historyRes.status === 'fulfilled') {
         const body = historyRes.value?.data;
@@ -373,6 +382,8 @@ export default function Home() {
         if (items.length === totalRuns) {
           derivedStarred = items.filter((item) => Boolean(item.starred ?? item.isStarred)).length;
         }
+      } else {
+        historyError = historyRes.reason?.message || 'Unable to load recent activity.';
       }
 
       let starredCount = derivedStarred;
@@ -395,6 +406,7 @@ export default function Home() {
 
       setSnapshot({
         loading: false,
+        error: historyError,
         totalRuns,
         starredCount,
         reposCount,
@@ -408,7 +420,7 @@ export default function Home() {
       cancelled = true;
       controller.abort();
     };
-  }, []);
+  }, [retryCount]);
 
   const kbdStyle = {
     fontFamily: 'var(--font-mono)',
@@ -480,28 +492,25 @@ export default function Home() {
           type="button"
           onClick={triggerQuickJump}
           className="btn-secondary"
-          title="Open quick jump"
+          title={IS_MAC ? 'Open quick jump (⌘K)' : 'Open quick jump (Ctrl+K)'}
           style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '0.5rem',
             padding: '0.5rem 0.75rem',
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--border)',
-            borderRadius: 'var(--radius-sm)',
-            color: 'var(--text-3)',
             fontSize: '0.8rem',
-            fontWeight: 500,
-            cursor: 'pointer',
             flexShrink: 0,
           }}
         >
           <Search size={14} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
           <span>Quick jump</span>
           <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.25rem', marginLeft: '0.25rem' }}>
-            <kbd style={kbdStyle}>Ctrl</kbd>
-            <span style={{ fontSize: '0.7rem', color: 'var(--text-4)' }}>+</span>
-            <kbd style={kbdStyle}>K</kbd>
+            {IS_MAC ? (
+              <kbd style={kbdStyle}>⌘K</kbd>
+            ) : (
+              <>
+                <kbd style={kbdStyle}>Ctrl</kbd>
+                <span style={{ fontSize: '0.7rem', color: 'var(--text-4)' }}>+</span>
+                <kbd style={kbdStyle}>K</kbd>
+              </>
+            )}
           </span>
         </button>
       </header>
@@ -526,7 +535,7 @@ export default function Home() {
             label="Starred"
             value={snapshot.starredCount}
             icon={Star}
-            to="/history"
+            to="/history?starred=true"
             loading={snapshot.loading}
           />
           <MetricCard
@@ -551,10 +560,7 @@ export default function Home() {
           <div
             className="card card-hover"
             style={{
-              background: 'var(--bg-surface)',
-              border: '1px solid var(--border)',
               borderLeft: '3px solid var(--accent)',
-              borderRadius: 'var(--radius-lg)',
               padding: '1.25rem 1.5rem',
               display: 'flex',
               alignItems: 'center',
@@ -677,6 +683,38 @@ export default function Home() {
             <div style={{ padding: '1.75rem 1.25rem', fontSize: '0.85rem', color: 'var(--text-3)' }}>
               Loading recent runs…
             </div>
+          ) : snapshot.error ? (
+            <div
+              role="alert"
+              style={{
+                padding: '1.5rem 1.25rem',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '1rem',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.625rem', minWidth: 0 }}>
+                <AlertCircle size={17} style={{ color: 'var(--red)', flexShrink: 0, marginTop: 2 }} aria-hidden="true" />
+                <div>
+                  <p style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.2rem' }}>
+                    Could not load recent activity.
+                  </p>
+                  <p style={{ fontSize: '0.82rem', color: 'var(--text-3)', lineHeight: 1.5 }}>
+                    {snapshot.error}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleRetry}
+                className="btn-secondary"
+                style={{ fontSize: '0.825rem', padding: '0.5rem 0.95rem', flexShrink: 0 }}
+              >
+                Retry
+              </button>
+            </div>
           ) : snapshot.recentRuns.length === 0 ? (
             <div
               style={{
@@ -693,7 +731,7 @@ export default function Home() {
                   No saved runs yet.
                 </p>
                 <p style={{ fontSize: '0.84rem', color: 'var(--text-3)', lineHeight: 1.5 }}>
-                  Start a system design blueprint or open technical chat to build your workspace log.
+                  Start a system design blueprint or open Assistant to build your chat history.
                 </p>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', flexWrap: 'wrap' }}>
@@ -747,10 +785,9 @@ export default function Home() {
                   >
                     <Link
                       to="/history"
-                      className="card-hover"
+                      className="activity-row"
                       style={{
                         textDecoration: 'none',
-                        color: 'inherit',
                         display: 'flex',
                         alignItems: 'center',
                         gap: '0.875rem',
@@ -804,6 +841,7 @@ export default function Home() {
                           size={14}
                           style={{ color: 'var(--yellow)', flexShrink: 0 }}
                           fill="currentColor"
+                          role="img"
                           aria-label="Starred"
                         />
                       )}

@@ -189,4 +189,137 @@ describe('route wiring, validation order, and quota protection', () => {
     });
     assert.equal(res.statusCode, 400);
   });
+
+  it('rejects non-string text fields and oversized labels across AI routes before quota', async () => {
+    const token = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'a@b.com', name: 'A' }, process.env.JWT_SECRET);
+    const cases = [
+      [systemDesignRoutes, 'post', '/generate', { prompt: { nested: true } }],
+      [devopsRoutes, 'post', '/generate', { appType: 123 }],
+      [devopsRoutes, 'post', '/generate', { appType: 'API', framework: 'a'.repeat(501) }],
+      [codeAnalyzerRoutes, 'post', '/analyze', { code: ['not-a-string'] }],
+      [codeAnalyzerRoutes, 'post', '/analyze', { code: 'const x = 1;', language: 'a'.repeat(101) }],
+      [errorDebuggerRoutes, 'post', '/analyze', { errorMessage: true }],
+      [errorDebuggerRoutes, 'post', '/analyze', { errorMessage: 'boom', language: 'a'.repeat(101) }],
+      [interviewRoutes, 'post', '/question', { topic: {}, level: 'Senior' }],
+      [interviewRoutes, 'post', '/question', { topic: 'a'.repeat(101), level: 'Senior' }],
+      [interviewRoutes, 'post', '/evaluate', { topic: 'System Design', level: 'Senior', question: 'a'.repeat(2001), answer: 'ok' }],
+      [whatIfRoutes, 'post', '/analyze', { scenario: ['not-a-string'] }],
+      [architectureComparisonRoutes, 'post', '/compare', { archA: 42, archB: 'Monolith' }],
+      [chatRoutes, 'post', '/message', { message: { text: 'hi' } }],
+    ];
+
+    for (const [router, method, path, body] of cases) {
+      const layer = getRouteLayer(router, method, path);
+      const preQuotaStack = layer.route.stack.slice(0, -2);
+      const { res } = await runMiddlewareChain(preQuotaStack, {
+        headers: { authorization: `Bearer ${token}` },
+        body,
+        params: {},
+        query: {},
+      });
+      assert.equal(res.statusCode, 400, `Expected 400 for ${method.toUpperCase()} ${path} body=${JSON.stringify(body)}`);
+    }
+  });
+
+  it('validates chatRoutes history with null optionality and max 20 items', async () => {
+    const token = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'a@b.com', name: 'A' }, process.env.JWT_SECRET);
+    const layer = getRouteLayer(chatRoutes, 'post', '/message');
+    const preQuotaStack = layer.route.stack.slice(0, -2);
+
+    const nullRes = await runMiddlewareChain(preQuotaStack, {
+      headers: { authorization: `Bearer ${token}` },
+      body: { message: 'Hello', history: null },
+      params: {},
+      query: {},
+    });
+    assert.equal(nullRes.res.statusCode, 200);
+
+    const tooManyRes = await runMiddlewareChain(preQuotaStack, {
+      headers: { authorization: `Bearer ${token}` },
+      body: {
+        message: 'Hello',
+        history: Array.from({ length: 21 }, (_, i) => ({
+          role: i % 2 === 0 ? 'user' : 'assistant',
+          content: `msg-${i}`,
+        })),
+      },
+      params: {},
+      query: {},
+    });
+    assert.equal(tooManyRes.res.statusCode, 400);
+  });
+
+  it('validates whatIfRoutes history for null, string scenarios, role/content objects, and rejects invalid entries', async () => {
+    const token = jwt.sign({ id: '507f1f77bcf86cd799439011', email: 'a@b.com', name: 'A' }, process.env.JWT_SECRET);
+    const layer = getRouteLayer(whatIfRoutes, 'post', '/analyze');
+    const preQuotaStack = layer.route.stack.slice(0, -2);
+
+    const validPayloads = [
+      { scenario: 'Add Redis', currentSystem: null, history: null },
+      { scenario: 'Add Redis', history: ['Switch DB to Postgres'] },
+      { scenario: 'Add Redis', history: [{ role: 'user', content: 'Switch DB to Postgres' }] },
+    ];
+    for (const body of validPayloads) {
+      const { res } = await runMiddlewareChain(preQuotaStack, {
+        headers: { authorization: `Bearer ${token}` },
+        body,
+        params: {},
+        query: {},
+      });
+      assert.equal(res.statusCode, 200, `Expected 200 for ${JSON.stringify(body)}`);
+    }
+
+    const invalidPayloads = [
+      { scenario: 'Add Redis', history: Array.from({ length: 21 }, (_, i) => `s-${i}`) },
+      { scenario: 'Add Redis', history: ['x'.repeat(1001)] },
+      { scenario: 'Add Redis', history: [{ role: 'system', content: 'inject' }] },
+      { scenario: 'Add Redis', history: [{ role: 'user', content: 'ok', extra: 'nope' }] },
+      { scenario: 'Add Redis', history: [{ role: 'user', content: 'x'.repeat(4001) }] },
+      { scenario: 'Add Redis', history: [123] },
+    ];
+    for (const body of invalidPayloads) {
+      const { res } = await runMiddlewareChain(preQuotaStack, {
+        headers: { authorization: `Bearer ${token}` },
+        body,
+        params: {},
+        query: {},
+      });
+      assert.equal(res.statusCode, 400, `Expected 400 for ${JSON.stringify(body)}`);
+    }
+  });
+
+  it('rejects non-string and oversized query parameters on historyRoutes', async () => {
+    const getList = getRouteLayer(historyRoutes, 'get', '/');
+    const listValidators = getList.route.stack.slice(0, -1);
+
+    const badType = await runMiddlewareChain(listValidators, {
+      params: {},
+      body: {},
+      query: { type: ['chat', 'devops'] },
+    });
+    assert.equal(badType.res.statusCode, 400);
+
+    const longLimit = await runMiddlewareChain(listValidators, {
+      params: {},
+      body: {},
+      query: { limit: '1'.repeat(11) },
+    });
+    assert.equal(longLimit.res.statusCode, 400);
+
+    const okEmpty = await runMiddlewareChain(listValidators, {
+      params: {},
+      body: {},
+      query: { type: '', starred: '', page: '1', limit: '30' },
+    });
+    assert.equal(okEmpty.res.statusCode, 200);
+
+    const clearLayer = getRouteLayer(historyRoutes, 'delete', '/clear');
+    const clearValidators = clearLayer.route.stack.slice(0, -1);
+    const badClear = await runMiddlewareChain(clearValidators, {
+      params: {},
+      body: {},
+      query: { type: 'x'.repeat(51) },
+    });
+    assert.equal(badClear.res.statusCode, 400);
+  });
 });

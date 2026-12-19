@@ -23,10 +23,9 @@ const COLORS = {
 function ToastItem({ toast, onRemove }) {
   const Icon = ICONS[toast.type] || Info;
   const color = COLORS[toast.type] || COLORS.info;
-  const role = toast.type === 'error' ? 'alert' : 'status';
 
   return (
-    <div className={`toast toast-${toast.type}`} role={role}>
+    <div className={`toast toast-${toast.type}`}>
       <Icon size={16} color={color} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
       <div className="toast-body">
         {toast.title && <p className="toast-title">{toast.title}</p>}

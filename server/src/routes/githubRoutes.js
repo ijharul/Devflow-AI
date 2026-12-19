@@ -9,7 +9,18 @@ const {
   deployChat, listRepos, listGitHubUserRepos, getRepo, deleteRepo, autoGenerate,
 } = require('../controllers/githubController');
 
-const getClientUrl = () => (process.env.CLIENT_URL || '').replace(/\/+$/, '');
+const getClientUrl = () => (process.env.CLIENT_URL || '').trim().replace(/\/+$/, '');
+
+const hasStrategy = (name) =>
+  typeof passport._strategy === 'function' && Boolean(passport._strategy(name));
+
+const ensureOAuthStrategy = (name) => (req, res, next) => {
+  if (!hasStrategy(name)) {
+    res.set('Referrer-Policy', 'no-referrer');
+    return res.redirect(`${getClientUrl()}/login?error=oauth_unavailable`);
+  }
+  return next();
+};
 
 const handleValidation = (req, res, next) => {
   const errors = validationResult(req);
@@ -28,10 +39,15 @@ const repoIdValidation = [
 ];
 
 // ── GitHub OAuth ──────────────────────────────────────────────────────────────
-router.get('/auth', passport.authenticate('github', { session: false }));
+router.get('/auth', ensureOAuthStrategy('github'), passport.authenticate('github', { session: false }));
 
 router.get(
   '/auth/callback',
+  (req, res, next) => {
+    res.set('Referrer-Policy', 'no-referrer');
+    return next();
+  },
+  ensureOAuthStrategy('github'),
   (req, res, next) =>
     passport.authenticate('github', {
       failureRedirect: `${getClientUrl()}/login?error=github_failed`,
@@ -44,7 +60,7 @@ router.get(
     const token = jwt.sign(
       { id: req.user._id, email: req.user.email, name: req.user.name },
       process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+      { algorithm: 'HS256', expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
     );
     const baseUrl = getClientUrl();
     const query = `token=${encodeURIComponent(token)}&name=${encodeURIComponent(req.user.name || '')}&email=${encodeURIComponent(req.user.email || '')}&id=${encodeURIComponent(String(req.user._id))}`;
@@ -59,7 +75,7 @@ router.get('/user-repos', protect, listGitHubUserRepos);
 router.post(
   '/repos/import',
   protect,
-  [body('repoUrl').trim().notEmpty().withMessage('GitHub repo URL is required').isLength({ max: 500 })],
+  [body('repoUrl').isString().withMessage('GitHub repo URL is required').trim().notEmpty().withMessage('GitHub repo URL is required').isLength({ max: 500 })],
   handleValidation,
   importRepo
 );
@@ -75,7 +91,7 @@ router.post(
   protect,
   [
     ...repoIdValidation,
-    body('message').trim().notEmpty().withMessage('Message is required').isLength({ max: 2000 }),
+    body('message').isString().withMessage('Message is required').trim().notEmpty().withMessage('Message is required').isLength({ max: 2000 }),
     body('history').optional().isArray({ max: 50 }).withMessage('History must be an array with at most 50 messages'),
     body('history.*.role').isIn(['user', 'assistant']).withMessage('History message role must be user or assistant'),
     body('history.*.content').isString().isLength({ max: 4000 }).withMessage('History message content must be a string up to 4000 characters'),

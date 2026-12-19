@@ -1,7 +1,7 @@
 const path = require('path');
 const axios = require('axios');
 
-const OWNER_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
+const OWNER_REGEX = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
 const REPO_REGEX = /^[A-Za-z0-9._-]{1,100}$/;
 
 const KEY_FILE_BASENAMES = new Set([
@@ -156,6 +156,7 @@ const fetchRepoInfo = async (owner, repo, token) => {
       stars: data.stargazers_count,
       defaultBranch: data.default_branch,
       topics: data.topics || [],
+      private: Boolean(data.private),
     };
   } catch (err) {
     throw mapGitHubError(err);
@@ -177,16 +178,26 @@ const fetchFileTree = async (owner, repo, branch, token) => {
       .slice(0, 300);
   } catch (err) {
     const status = err?.response?.status;
+    const isRateLimit =
+      status === 429 ||
+      (status === 403 && err?.response?.headers?.['x-ratelimit-remaining'] === '0');
+    if (status === 401 || isRateLimit) {
+      throw mapGitHubError(err);
+    }
     console.warn(`[github] Failed to fetch file tree (status=${status || err?.code || 'unknown'})`);
     return [];
   }
 };
 
-const fetchFileContent = async (owner, repo, filePath, token) => {
+const fetchFileContent = async (owner, repo, filePath, token, ref) => {
   try {
+    const config = {
+      ...getRequestConfig(token),
+      ...(ref ? { params: { ref } } : {}),
+    };
     const { data } = await githubClient.get(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${encodeFilePath(filePath)}`,
-      getRequestConfig(token)
+      config
     );
     if (data?.encoding === 'base64' && typeof data.content === 'string') {
       const content = Buffer.from(data.content, 'base64').toString('utf-8');
@@ -208,7 +219,7 @@ const isKeyFile = (filePath) => {
   return KEY_FILE_BASENAMES.has(path.posix.basename(filePath));
 };
 
-const fetchKeyFiles = async (owner, repo, files, token) => {
+const fetchKeyFiles = async (owner, repo, files, token, ref) => {
   const keyFiles = {};
 
   // Prefer root-level / exact matches first, then nested exact basenames
@@ -218,7 +229,7 @@ const fetchKeyFiles = async (owner, repo, files, token) => {
 
   await Promise.all(
     filesToFetch.map(async (filePath) => {
-      const content = await fetchFileContent(owner, repo, filePath, token);
+      const content = await fetchFileContent(owner, repo, filePath, token, ref);
       if (content) keyFiles[filePath] = content;
     })
   );
@@ -226,16 +237,30 @@ const fetchKeyFiles = async (owner, repo, files, token) => {
   return keyFiles;
 };
 
-const analyzeRepo = async (repoUrl, userToken) => {
+const analyzeRepo = async (repoUrl, userToken, { rejectPrivate = false } = {}) => {
   const { owner, repo } = parseGitHubUrl(repoUrl);
 
   const info = await fetchRepoInfo(owner, repo, userToken);
+  if (rejectPrivate && info.private) {
+    throw Object.assign(
+      new Error('Connect your GitHub account to import private repositories.'),
+      { statusCode: 403 }
+    );
+  }
   const files = await fetchFileTree(owner, repo, info.defaultBranch, userToken);
-  const keyFiles = await fetchKeyFiles(owner, repo, files, userToken);
+  const keyFiles = await fetchKeyFiles(owner, repo, files, userToken, info.defaultBranch);
 
   const dirs = [...new Set(files.map((f) => f.split('/')[0]))].slice(0, 30);
 
   return { owner, info, files: files.slice(0, 150), dirs, keyFiles };
 };
 
-module.exports = { analyzeRepo, parseRepoUrl: parseGitHubUrl, parseGitHubUrl };
+module.exports = {
+  analyzeRepo,
+  parseRepoUrl: parseGitHubUrl,
+  parseGitHubUrl,
+  mapGitHubError,
+  fetchFileTree,
+  fetchFileContent,
+  OWNER_REGEX,
+};

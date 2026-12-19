@@ -107,13 +107,14 @@ export default function Register() {
 
   const rawScore = useMemo(() => getPasswordScore(form.password), [form.password]);
   const score = Math.max(0, Math.min(4, Number(rawScore) || 0));
-  const strengthLabel = STRENGTH_LABELS[score] || '';
-  const strengthColor = STRENGTH_COLORS[score] || 'var(--border-hi)';
+  const isTooWeak = form.password.length > 0 && score === 0;
+  const strengthLabel = isTooWeak ? 'Too weak' : (STRENGTH_LABELS[score] || '');
+  const strengthColor = isTooWeak ? 'var(--red)' : (STRENGTH_COLORS[score] || 'var(--border-hi)');
 
   const passwordRules = useMemo(
     () => [
       { id: 'len', label: '8+ characters', met: form.password.length >= 8 },
-      { id: 'upper', label: 'Uppercase letter', met: /[A-Z]/.test(form.password) },
+      { id: 'case', label: 'Upper & lowercase', met: /[a-z]/.test(form.password) && /[A-Z]/.test(form.password) },
       { id: 'num', label: 'Number', met: /[0-9]/.test(form.password) },
       { id: 'sym', label: 'Symbol', met: /[^A-Za-z0-9]/.test(form.password) },
     ],
@@ -122,14 +123,18 @@ export default function Register() {
 
   const validate = () => {
     const next = {};
-    if (form.name.trim().length < 2) next.name = 'Name must be at least 2 characters.';
+    const trimmedName = form.name.trim();
+    if (trimmedName.length < 2) next.name = 'Name must be at least 2 characters.';
+    else if (trimmedName.length > 50) next.name = 'Name must be 50 characters or fewer.';
     if (!EMAIL_RE.test(form.email.trim())) next.email = 'Enter a valid email address.';
     if (form.password.length < 8) next.password = 'Password must be at least 8 characters.';
+    else if (form.password.length > 72) next.password = 'Password must be 72 characters or fewer.';
     return next;
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (loading) return;
     const nextErrors = validate();
     if (Object.keys(nextErrors).length) {
       setErrors(nextErrors);
@@ -311,6 +316,7 @@ export default function Register() {
                   onChange={handleChange('name')}
                   placeholder="Alex Rivera"
                   autoComplete="name"
+                  maxLength={50}
                   className="input"
                   aria-invalid={Boolean(errors.name)}
                   aria-describedby={errors.name ? 'register-name-error' : undefined}
@@ -373,9 +379,10 @@ export default function Register() {
                   onChange={handleChange('password')}
                   placeholder="Minimum 8 characters"
                   autoComplete="new-password"
+                  maxLength={72}
                   className="input"
                   aria-invalid={Boolean(errors.password)}
-                  aria-describedby={errors.password ? 'register-password-error' : 'register-password-rules'}
+                  aria-describedby={errors.password ? 'register-password-error register-password-rules' : 'register-password-rules'}
                   style={{
                     width: '100%',
                     paddingLeft: '2.35rem',

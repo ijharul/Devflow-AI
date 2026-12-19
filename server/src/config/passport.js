@@ -130,13 +130,20 @@ if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
       },
       async (_accessToken, _refreshToken, profile, done) => {
         try {
-          const email = profile.emails?.[0]?.value;
-          if (!email) return done(new Error('No email returned from Google'), null);
+          if (!profile?.id) {
+            return done(null, false, { message: 'Missing Google profile ID' });
+          }
+
+          const rawEmail = profile.emails?.[0]?.value;
+          const email = typeof rawEmail === 'string' ? rawEmail.trim().toLowerCase() : '';
+          if (!email) {
+            return done(null, false, { message: 'No email returned from Google' });
+          }
 
           const emailVerified =
             profile._json?.email_verified === true || profile.emails?.[0]?.verified === true;
           if (!emailVerified) {
-            return done(new Error('Google email address is not verified'), null);
+            return done(null, false, { message: 'Google email address is not verified' });
           }
 
           const user = await handleOAuthUser({
@@ -167,9 +174,14 @@ if (process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET) {
         callbackURL:
           process.env.GITHUB_CALLBACK_URL || `${getBaseServerUrl()}/api/github/auth/callback`,
         scope: ['user:email', 'repo'],
+        allRawEmails: true,
       },
       async (accessToken, _refreshToken, profile, done) => {
         try {
+          if (!profile?.id) {
+            return done(null, false, { message: 'Missing GitHub profile ID' });
+          }
+
           const { email, emailVerified } = await resolveGitHubEmail(profile, accessToken);
           const user = await handleOAuthUser({
             email,

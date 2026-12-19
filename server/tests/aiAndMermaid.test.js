@@ -1,7 +1,7 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { sanitizeHistory } = require('../src/services/aiService');
+const { sanitizeHistory, mapGroqError, parseRetryAfterMs } = require('../src/services/aiService');
 const { sanitizeMermaid } = require('../src/controllers/systemDesignController');
 
 describe('aiService.sanitizeHistory', () => {
@@ -77,5 +77,74 @@ describe('systemDesignController.sanitizeMermaid', () => {
     assert.equal(cleaned.includes('B->>C'), false);
     assert.ok(cleaned.includes('B-->C'));
     assert.ok(cleaned.includes('\n'));
+  });
+});
+
+describe('aiService model config, error mapping, and retry-after', () => {
+  const aiServicePath = require.resolve('../src/services/aiService');
+
+  it('defaults MODEL to openai/gpt-oss-120b and respects GROQ_MODEL env override', () => {
+    const origModel = process.env.GROQ_MODEL;
+    const origCached = require.cache[aiServicePath];
+    try {
+      delete process.env.GROQ_MODEL;
+      delete require.cache[aiServicePath];
+      assert.equal(require('../src/services/aiService').MODEL, 'openai/gpt-oss-120b');
+
+      process.env.GROQ_MODEL = '  custom/groq-model  ';
+      delete require.cache[aiServicePath];
+      assert.equal(require('../src/services/aiService').MODEL, 'custom/groq-model');
+
+      process.env.GROQ_MODEL = '   ';
+      delete require.cache[aiServicePath];
+      assert.equal(require('../src/services/aiService').MODEL, 'openai/gpt-oss-120b');
+    } finally {
+      if (origModel === undefined) delete process.env.GROQ_MODEL;
+      else process.env.GROQ_MODEL = origModel;
+      require.cache[aiServicePath] = origCached;
+    }
+  });
+
+  it('redacts secrets in mapGroqError warnings, sets expose=true, and hides unexposed 502 messages', () => {
+    const origWarn = console.warn;
+    const logs = [];
+    console.warn = (...args) => logs.push(args.join(' '));
+    try {
+      const secretErr = Object.assign(
+        new Error('Auth failed for Bearer abc.def.ghi key gsk_secret12345 and sk-other98765'),
+        { status: 401 }
+      );
+      const mapped401 = mapGroqError(secretErr);
+      assert.equal(mapped401.statusCode, 401);
+      assert.equal(mapped401.expose, true);
+      assert.equal(logs.join(' ').includes('gsk_secret12345'), false);
+      assert.equal(logs.join(' ').includes('abc.def.ghi'), false);
+      assert.equal(logs.join(' ').includes('sk-other98765'), false);
+      assert.ok(logs.join(' ').includes('[REDACTED]'));
+
+      const mapped429 = mapGroqError(Object.assign(new Error('rate limited'), { status: 429 }));
+      assert.equal(mapped429.statusCode, 429);
+      assert.equal(mapped429.expose, true);
+
+      const mappedUnexposed502 = mapGroqError(Object.assign(new Error('internal gateway leak'), { statusCode: 502 }));
+      assert.equal(mappedUnexposed502.statusCode, 502);
+      assert.equal(mappedUnexposed502.expose, true);
+      assert.equal(mappedUnexposed502.message.includes('internal gateway leak'), false);
+
+      const exposed502 = Object.assign(new Error('AI response was truncated'), { statusCode: 502, expose: true });
+      assert.equal(mapGroqError(exposed502), exposed502);
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
+  it('parses and clamps retry-after headers between 0 and 5000ms', () => {
+    assert.equal(parseRetryAfterMs({ headers: { get: (k) => (k === 'retry-after' ? '2' : null) } }), 2000);
+    assert.equal(parseRetryAfterMs({ headers: { 'retry-after': '12' } }), 5000);
+    assert.equal(parseRetryAfterMs({ response: { headers: { 'retry-after': '0' } } }), 0);
+
+    const futureDate = new Date(Date.now() + 1500).toUTCString();
+    const parsedDateMs = parseRetryAfterMs({ headers: { 'retry-after': futureDate } });
+    assert.ok(parsedDateMs >= 0 && parsedDateMs <= 5000);
   });
 });

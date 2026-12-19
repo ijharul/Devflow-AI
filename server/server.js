@@ -1,4 +1,5 @@
-require('dotenv').config();
+const path = require('path');
+require('dotenv').config({ path: path.resolve(__dirname, '.env') });
 const mongoose = require('mongoose');
 const app = require('./src/app');
 const connectDB = require('./src/config/db');
@@ -33,6 +34,7 @@ const shutdown = async (signal, exitCode = 0) => {
     if (server) {
       await new Promise((resolve, reject) => {
         server.close((err) => (err ? reject(err) : resolve()));
+        server.closeIdleConnections?.();
       });
       console.log('[server] HTTP server closed');
     }
@@ -71,9 +73,17 @@ const start = async () => {
     server = app.listen(PORT, () => {
       console.log(`[server] running on port ${PORT} in ${process.env.NODE_ENV || 'development'} mode`);
     });
-    server.on('error', (err) => {
+    server.on('error', async (err) => {
       console.error('[server] HTTP server error:', err.message);
-      process.exit(1);
+      try {
+        if (mongoose.connection.readyState !== 0) {
+          await mongoose.connection.close();
+        }
+      } catch (closeErr) {
+        console.error('[server] Error closing MongoDB connection:', closeErr.message);
+      } finally {
+        process.exit(1);
+      }
     });
   } catch (err) {
     console.error('[server] Startup failed:', err.message);

@@ -20,8 +20,23 @@ router.post(
   '/generate',
   protect,
   [
-    body('appType').trim().notEmpty().withMessage('App type is required'),
-    body('framework').optional().trim(),
+    body('appType')
+      .isString()
+      .withMessage('App type must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('App type is required')
+      .isLength({ max: 100 })
+      .withMessage('App type must be at most 100 characters'),
+    body('framework')
+      .optional({ values: 'null' })
+      .isString()
+      .withMessage('Framework must be a string')
+      .bail()
+      .trim()
+      .isLength({ max: 500 })
+      .withMessage('Framework must be at most 500 characters'),
   ],
   handleValidation,
   checkQuota,

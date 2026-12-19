@@ -189,6 +189,7 @@ const buildErrorDebuggerPrompt = (errorMessage, code, language) => ({
   system: `You are an expert debugger and software engineer. Analyze the error and respond ONLY with a valid JSON object:
 {
   "errorType": "string (e.g. TypeError, ReferenceError, SyntaxError, Runtime Error, Network Error)",
+  "severity": "critical|high|medium|low|info",
   "language": "string",
   "rootCause": "string (one clear concise sentence)",
   "explanation": "string (2-3 sentences explaining WHY this happens)",
@@ -229,6 +230,18 @@ No text outside JSON.`,
   user: `Evaluate this ${level} ${topic} interview answer.\n\nQuestion: ${question}\n\nAnswer: ${answer}`,
 });
 
+const MAX_WHATIF_SYSTEM_CHARS = 12000;
+
+const formatWhatIfSystem = (currentSystem) => {
+  if (!currentSystem) return 'Not specified';
+  const serialized =
+    typeof currentSystem === 'object' ? JSON.stringify(currentSystem) : String(currentSystem);
+  if (serialized.length <= MAX_WHATIF_SYSTEM_CHARS) {
+    return serialized;
+  }
+  return `${serialized.slice(0, MAX_WHATIF_SYSTEM_CHARS)}\n...[truncated from ${serialized.length} characters]`;
+};
+
 const buildWhatIfPrompt = (currentSystem, scenario, history) => ({
   system: `You are a senior software architect specializing in architectural trade-off analysis. When given a 'what-if' scenario, respond ONLY with valid JSON:
 {
@@ -252,7 +265,7 @@ const buildWhatIfPrompt = (currentSystem, scenario, history) => ({
   "alternatives": ["string (2-3 alternatives to consider)"]
 }
 No text outside JSON.`,
-  user: `Current system: ${currentSystem && typeof currentSystem === 'object' ? JSON.stringify(currentSystem) : (currentSystem || 'Not specified')}
+  user: `Current system: ${formatWhatIfSystem(currentSystem)}
 
 What-if scenario: ${typeof scenario === 'object' ? JSON.stringify(scenario) : scenario}
 

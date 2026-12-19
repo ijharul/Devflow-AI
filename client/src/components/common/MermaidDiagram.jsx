@@ -12,93 +12,42 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { downloadBlob, downloadTextFile, sanitizeFilename } from '../../utils/download';
 import { renderSafeMermaid, sanitizeMermaidSource } from '../../utils/mermaidConfig';
+import { sanitizeSvgElement, sanitizeSvgMarkup } from '../../utils/svgSanitizer';
 import CodeBlock from './CodeBlock';
 import CopyButton from './CopyButton';
 
-const FORBIDDEN_TAGS = new Set([
-  'script',
-  'iframe',
-  'object',
-  'embed',
-  'link',
-  'meta',
-  'base',
-  'form',
-]);
-
-const URL_ATTRS = new Set(['href', 'xlink:href', 'src', 'action', 'formaction', 'data']);
-
-function stripControlAndWhitespace(raw) {
-  const str = String(raw || '');
-  let out = '';
-  for (let i = 0; i < str.length; i += 1) {
-    const code = str.charCodeAt(i);
-    if (code > 32 && code !== 127) {
-      out += str[i];
-    }
-  }
-  return out.toLowerCase();
-}
-
-function isUnsafeSvgUrl(value) {
-  const normalized = stripControlAndWhitespace(value);
-  if (!normalized || normalized.startsWith('#')) return false;
-  if (normalized.startsWith('http://') || normalized.startsWith('https://')) return false;
-  if (/^data:image\/(png|jpe?g|webp|gif);/.test(normalized)) return false;
-  return true;
-}
-
 function sanitizeSvgToNode(rawSvg) {
-  const parser = new DOMParser();
-  let doc = parser.parseFromString(rawSvg, 'image/svg+xml');
-  let svgEl = doc.querySelector('svg');
-
-  if (!svgEl || doc.querySelector('parsererror')) {
-    doc = parser.parseFromString(rawSvg, 'text/html');
-    svgEl = doc.querySelector('svg');
-  }
-
-  if (!svgEl || svgEl.localName.toLowerCase() !== 'svg') {
+  const cleanMarkup = sanitizeSvgMarkup(rawSvg);
+  if (!cleanMarkup || typeof cleanMarkup !== 'string') {
     throw new Error('Rendered diagram did not produce a valid SVG element.');
   }
 
-  const allNodes = Array.from(svgEl.querySelectorAll('*'));
-  for (const el of allNodes) {
-    const tagName = (el.localName || el.tagName || '').toLowerCase();
-    if (FORBIDDEN_TAGS.has(tagName)) {
-      el.remove();
-      continue;
-    }
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(cleanMarkup, 'image/svg+xml');
+  let svgEl = doc.querySelector('svg');
 
-    const attrs = Array.from(el.attributes);
-    for (const attr of attrs) {
-      const name = attr.name.toLowerCase();
-      if (name.startsWith('on')) {
-        el.removeAttribute(attr.name);
-      } else if (URL_ATTRS.has(name) && isUnsafeSvgUrl(attr.value)) {
-        el.removeAttribute(attr.name);
-      } else if (
-        name === 'style' &&
-        /(expression\s*\(|javascript:|vbscript:|url\s*\(\s*['"]?\s*javascript:)/i.test(attr.value)
-      ) {
-        el.removeAttribute(attr.name);
-      }
-    }
+  if (!svgEl || doc.querySelector('parsererror')) {
+    doc = parser.parseFromString(cleanMarkup, 'text/html');
+    svgEl = doc.querySelector('svg');
   }
 
-  // Strip event handlers on root <svg> too
-  for (const attr of Array.from(svgEl.attributes)) {
-    const name = attr.name.toLowerCase();
-    if (name.startsWith('on') || (URL_ATTRS.has(name) && isUnsafeSvgUrl(attr.value))) {
-      svgEl.removeAttribute(attr.name);
-    }
+  if (!svgEl || (svgEl.localName || svgEl.tagName || '').toLowerCase() !== 'svg') {
+    throw new Error('Rendered diagram did not produce a valid SVG element.');
   }
 
-  if (!svgEl.getAttribute('xmlns')) {
-    svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  const imported = document.importNode(svgEl, true);
+  const maybeSanitized = sanitizeSvgElement(imported);
+  const cleanNode = maybeSanitized === undefined ? imported : maybeSanitized;
+
+  if (!cleanNode || (cleanNode.localName || cleanNode.tagName || '').toLowerCase() !== 'svg') {
+    throw new Error('Rendered diagram did not produce a valid SVG element.');
   }
 
-  return document.importNode(svgEl, true);
+  if (!cleanNode.getAttribute('xmlns')) {
+    cleanNode.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  }
+
+  return cleanNode;
 }
 
 function getSvgDimensions(svgNode, fallback = { width: 1200, height: 800 }) {
@@ -137,18 +86,17 @@ export default function MermaidDiagram({
   showEditorLink = true,
   compact = false,
 }) {
-  const { theme, isDark } = useTheme();
+  const { theme } = useTheme();
   const navigate = useNavigate();
   const reactId = useId();
   const baseId = useMemo(() => `mermaid-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [reactId]);
   const renderSeqRef = useRef(0);
+  const pngSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  const revokeTimersRef = useRef(new Set());
+  const activeObjectUrlsRef = useRef(new Set());
   const svgContainerRef = useRef(null);
   const sanitizedSvgRef = useRef('');
-
-  const [status, setStatus] = useState('idle'); // 'empty' | 'loading' | 'ready' | 'error'
-  const [renderError, setRenderError] = useState('');
-  const [exportError, setExportError] = useState('');
-  const [zoom, setZoom] = useState(1);
 
   const safeSource = useMemo(() => {
     const raw = typeof source === 'string' ? source : source == null ? '' : String(source);
@@ -160,8 +108,42 @@ export default function MermaidDiagram({
     }
   }, [source]);
 
+  const [prevSource, setPrevSource] = useState(safeSource);
+  const [status, setStatus] = useState(() => (safeSource ? 'loading' : 'idle')); // 'empty' | 'loading' | 'ready' | 'error'
+  const [renderError, setRenderError] = useState('');
+  const [exportError, setExportError] = useState('');
+  const [zoom, setZoom] = useState(1);
+
+  if (prevSource !== safeSource) {
+    setPrevSource(safeSource);
+    setZoom(1);
+    setStatus(safeSource ? 'loading' : 'idle');
+    setRenderError('');
+    setExportError('');
+  }
+
+  useEffect(() => {
+    mountedRef.current = true;
+    const revokeTimers = revokeTimersRef.current;
+    const activeUrls = activeObjectUrlsRef.current;
+    return () => {
+      mountedRef.current = false;
+      pngSeqRef.current += 1;
+      for (const timerId of revokeTimers) {
+        window.clearTimeout(timerId);
+      }
+      revokeTimers.clear();
+      for (const objectUrl of activeUrls) {
+        URL.revokeObjectURL(objectUrl);
+      }
+      activeUrls.clear();
+    };
+  }, []);
+
   useEffect(() => {
     const container = svgContainerRef.current;
+    pngSeqRef.current += 1;
+
     if (!safeSource) {
       sanitizedSvgRef.current = '';
       if (container) container.replaceChildren();
@@ -235,11 +217,44 @@ export default function MermaidDiagram({
     if (!sanitizedSvgRef.current) return;
     setExportError('');
 
+    const exportSeq = (pngSeqRef.current += 1);
+    const isStale = () => !mountedRef.current || exportSeq !== pngSeqRef.current;
     let url = '';
+
+    const revokeNow = (targetUrl) => {
+      if (!targetUrl) return;
+      if (activeObjectUrlsRef.current.has(targetUrl)) {
+        activeObjectUrlsRef.current.delete(targetUrl);
+        URL.revokeObjectURL(targetUrl);
+      }
+    };
+
+    const revokeLater = () => {
+      if (!url) return;
+      const toRevoke = url;
+      url = '';
+      if (!mountedRef.current) {
+        revokeNow(toRevoke);
+        return;
+      }
+      const timerId = window.setTimeout(() => {
+        revokeTimersRef.current.delete(timerId);
+        revokeNow(toRevoke);
+      }, 1000);
+      revokeTimersRef.current.add(timerId);
+    };
+
     try {
+      const cleanMarkup = sanitizeSvgMarkup(sanitizedSvgRef.current);
+      if (!cleanMarkup || typeof cleanMarkup !== 'string') {
+        throw new Error('Could not sanitize SVG for PNG export.');
+      }
+
       const parser = new DOMParser();
-      const doc = parser.parseFromString(sanitizedSvgRef.current, 'image/svg+xml');
-      const exportSvg = doc.querySelector('svg');
+      const doc = parser.parseFromString(cleanMarkup, 'image/svg+xml');
+      const rawExportSvg = doc.querySelector('svg');
+      const maybeSanitized = rawExportSvg ? sanitizeSvgElement(rawExportSvg) : null;
+      const exportSvg = maybeSanitized === undefined ? rawExportSvg : maybeSanitized;
       const liveSvg = svgContainerRef.current?.querySelector('svg');
       const { width, height: svgHeight } = getSvgDimensions(liveSvg || exportSvg);
 
@@ -247,7 +262,7 @@ export default function MermaidDiagram({
       const canvasW = Math.max(1, Math.round(width * scale));
       const canvasH = Math.max(1, Math.round(svgHeight * scale));
 
-      let svgPayload = sanitizedSvgRef.current;
+      let svgPayload = cleanMarkup;
       if (exportSvg) {
         exportSvg.setAttribute('width', String(width));
         exportSvg.setAttribute('height', String(svgHeight));
@@ -259,17 +274,15 @@ export default function MermaidDiagram({
 
       const svgBlob = new Blob([svgPayload], { type: 'image/svg+xml;charset=utf-8' });
       url = URL.createObjectURL(svgBlob);
-      const revokeLater = () => {
-        if (url) {
-          const toRevoke = url;
-          url = '';
-          window.setTimeout(() => URL.revokeObjectURL(toRevoke), 1000);
-        }
-      };
+      activeObjectUrlsRef.current.add(url);
 
       const img = new Image();
       img.crossOrigin = 'anonymous';
       img.onload = () => {
+        if (isStale()) {
+          revokeLater();
+          return;
+        }
         try {
           const canvas = document.createElement('canvas');
           canvas.width = canvasW;
@@ -278,12 +291,13 @@ export default function MermaidDiagram({
           if (!ctx) {
             throw new Error('Canvas 2D context is unavailable.');
           }
-          ctx.fillStyle = isDark ? '#141210' : '#ffffff';
+          ctx.fillStyle = theme === 'dark' ? '#262B33' : '#FFFFFF';
           ctx.fillRect(0, 0, canvasW, canvasH);
           ctx.drawImage(img, 0, 0, canvasW, canvasH);
 
           canvas.toBlob((blob) => {
             revokeLater();
+            if (isStale()) return;
             if (blob) {
               downloadBlob(blob, `${safeBaseName}.png`);
             } else {
@@ -292,19 +306,27 @@ export default function MermaidDiagram({
           }, 'image/png');
         } catch {
           revokeLater();
-          setExportError('PNG export is blocked by browser canvas restrictions. Download SVG instead.');
+          if (!isStale()) {
+            setExportError('PNG export is blocked by browser canvas restrictions. Download SVG instead.');
+          }
         }
       };
       img.onerror = () => {
         revokeLater();
-        setExportError('Could not rasterize diagram to PNG. Download SVG instead.');
+        if (!isStale()) {
+          setExportError('Could not rasterize diagram to PNG. Download SVG instead.');
+        }
       };
       img.src = url;
     } catch {
       if (url) {
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const toRevoke = url;
+        url = '';
+        revokeNow(toRevoke);
       }
-      setExportError('Could not prepare PNG export. Download SVG instead.');
+      if (!isStale()) {
+        setExportError('Could not prepare PNG export. Download SVG instead.');
+      }
     }
   };
 
@@ -323,7 +345,7 @@ export default function MermaidDiagram({
   const toolBtnStyle = {
     padding: compact ? '0.25rem 0.4rem' : '0.3rem 0.55rem',
     fontSize: '0.72rem',
-    minHeight: 28,
+    minHeight: 32,
   };
 
   return (
@@ -378,6 +400,8 @@ export default function MermaidDiagram({
           </button>
 
           <span
+            aria-live="polite"
+            aria-atomic="true"
             style={{
               fontFamily: 'var(--font-mono)',
               fontSize: '0.7rem',
@@ -493,7 +517,7 @@ export default function MermaidDiagram({
           overflow: 'auto',
           display: 'flex',
           flexDirection: 'column',
-          alignItems: effectiveStatus === 'error' ? 'stretch' : 'center',
+          alignItems: effectiveStatus === 'error' ? 'stretch' : zoom > 1 ? 'flex-start' : 'center',
           justifyContent: effectiveStatus === 'loading' ? 'center' : 'flex-start',
         }}
       >
@@ -538,7 +562,7 @@ export default function MermaidDiagram({
             width: `${Math.round(zoom * 100)}%`,
             maxWidth: zoom <= 1 ? '100%' : 'none',
             flexShrink: 0,
-            margin: '0 auto',
+            margin: zoom > 1 ? 0 : '0 auto',
           }}
         />
       </div>

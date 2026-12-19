@@ -10,9 +10,24 @@ const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const BCRYPT_ROUNDS = 12;
 const UNIFORM_RESET_MESSAGE = 'If an account exists with this email, a reset link has been sent.';
 
+const getClientUrl = () => (process.env.CLIENT_URL || '').trim().replace(/\/+$/, '');
+
 // Valid 60-char bcrypt hash generated at runtime so missing-user login runs the
 // same cost-12 bcrypt.compare work without blocking module load.
-const dummyHashPromise = bcrypt.hash(crypto.randomBytes(32).toString('hex'), BCRYPT_ROUNDS);
+let dummyHashPromise = null;
+const getDummyHash = () => {
+  if (!dummyHashPromise) {
+    dummyHashPromise = bcrypt
+      .hash(crypto.randomBytes(32).toString('hex'), BCRYPT_ROUNDS)
+      .catch((err) => {
+        dummyHashPromise = null;
+        throw err;
+      });
+  }
+  return dummyHashPromise;
+};
+// Warm up at module load without risking an unhandled rejection
+getDummyHash().catch(() => {});
 
 const formatValidationErrors = (errors) =>
   errors.array().map((e) => ({ field: e.path, message: e.msg }));
@@ -27,24 +42,27 @@ const signToken = (user) =>
 const sendResetEmail = async (toEmail, resetUrl) => {
   const html = `
           <div style="font-family: sans-serif; max-width: 600px; margin: auto; padding: 20px; border: 1px solid #eee; border-radius: 10px;">
-            <h2 style="color: #7c3aed;">Password Reset</h2>
-            <p>You requested a password reset for your DevFlow AI account. Click the button below to set a new password:</p>
-            <a href="${resetUrl}" style="display: inline-block; padding: 12px 24px; background-color: #7c3aed; color: white; text-decoration: none; border-radius: 5px; font-weight: bold; margin: 20px 0;">Reset Password</a>
+            <h2 style="color: #0057B8;">Password Reset</h2>
+            <p>You requested a password reset for your DevFlow account. Click the button below to set a new password:</p>
+            <a href="${resetUrl}" style="display: inline-block; padding: 12px 24px; background-color: #0057B8; color: white; text-decoration: none; border-radius: 5px; font-weight: bold; margin: 20px 0;">Reset Password</a>
             <p>This link will expire in 1 hour. If you didn't request this, you can safely ignore this email.</p>
             <hr style="border: 0; border-top: 1px solid #eee; margin: 20px 0;" />
-            <p style="font-size: 12px; color: #666;">DevFlow AI - The intelligent developer playground.</p>
+            <p style="font-size: 12px; color: #666;">DevFlow - The intelligent developer playground.</p>
           </div>
         `;
 
   if (process.env.RESEND_API_KEY) {
     const { Resend } = require('resend');
     const resend = new Resend(process.env.RESEND_API_KEY);
-    await resend.emails.send({
-      from: 'DevFlow AI <onboarding@resend.dev>',
+    const { error } = await resend.emails.send({
+      from: process.env.RESEND_FROM_EMAIL || 'DevFlow <onboarding@resend.dev>',
       to: toEmail,
-      subject: 'Password Reset Request - DevFlow AI',
+      subject: 'Password Reset Request - DevFlow',
       html,
     });
+    if (error) {
+      throw new Error(error.message || 'Resend email delivery failed');
+    }
     return true;
   }
 
@@ -59,9 +77,9 @@ const sendResetEmail = async (toEmail, resetUrl) => {
       },
     });
     await transporter.sendMail({
-      from: `"DevFlow AI" <${process.env.GMAIL_USER}>`,
+      from: `"DevFlow" <${process.env.GMAIL_USER}>`,
       to: toEmail,
-      subject: 'Password Reset Request - DevFlow AI',
+      subject: 'Password Reset Request - DevFlow',
       html,
     });
     return true;
@@ -124,7 +142,7 @@ const login = async (req, res, next) => {
 
     const [user, dummyHash] = await Promise.all([
       User.findOne({ email }).select('+password'),
-      dummyHashPromise,
+      getDummyHash(),
     ]);
     const hash = user ? user.password : dummyHash;
     const passwordMatch = await bcrypt.compare(password, hash);
@@ -164,6 +182,15 @@ const forgotPassword = async (req, res, next) => {
       return res.status(400).json({ success: false, message: 'Please provide a valid email address' });
     }
 
+    const clientUrl = getClientUrl();
+    if (!clientUrl) {
+      console.error('[auth] CLIENT_URL is not configured; cannot send password reset email');
+      return res.status(503).json({
+        success: false,
+        message: 'Password reset service is temporarily unavailable',
+      });
+    }
+
     const user = await User.findOne({ email }).select('_id');
     if (user) {
       const resetToken = jwt.sign(
@@ -171,7 +198,7 @@ const forgotPassword = async (req, res, next) => {
         process.env.JWT_SECRET,
         { algorithm: 'HS256', expiresIn: '1h' }
       );
-      const resetUrl = `${process.env.CLIENT_URL}/reset-password/${resetToken}`;
+      const resetUrl = `${clientUrl}/reset-password/${resetToken}`;
 
       // Dispatch asynchronously so response status and timing do not reveal account existence
       sendResetEmail(email, resetUrl)

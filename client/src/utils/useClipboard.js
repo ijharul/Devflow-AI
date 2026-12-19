@@ -26,6 +26,8 @@ export function useClipboard(timeoutMs = 2000) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState(null);
   const timerRef = useRef(null);
+  const mountedRef = useRef(true);
+  const seqRef = useRef(0);
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -34,10 +36,27 @@ export function useClipboard(timeoutMs = 2000) {
     }
   }, []);
 
-  useEffect(() => clearTimer, [clearTimer]);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      clearTimer();
+    };
+  }, [clearTimer]);
+
+  const reset = useCallback(() => {
+    clearTimer();
+    seqRef.current += 1;
+    if (mountedRef.current) {
+      setCopied(false);
+      setError(null);
+    }
+  }, [clearTimer]);
 
   const copy = useCallback(async (text) => {
     clearTimer();
+    seqRef.current += 1;
+    const seq = seqRef.current;
     const value = text == null ? '' : String(text);
     let ok = false;
 
@@ -54,8 +73,16 @@ export function useClipboard(timeoutMs = 2000) {
       }
     }
 
+    if (!mountedRef.current || seq !== seqRef.current) {
+      return false;
+    }
+
     if (!ok) {
       ok = fallbackCopy(value);
+    }
+
+    if (!mountedRef.current || seq !== seqRef.current) {
+      return false;
     }
 
     if (ok) {
@@ -63,8 +90,10 @@ export function useClipboard(timeoutMs = 2000) {
       setError(null);
       if (timeoutMs > 0) {
         timerRef.current = setTimeout(() => {
-          setCopied(false);
           timerRef.current = null;
+          if (mountedRef.current && seq === seqRef.current) {
+            setCopied(false);
+          }
         }, timeoutMs);
       }
       return true;
@@ -75,5 +104,5 @@ export function useClipboard(timeoutMs = 2000) {
     return false;
   }, [clearTimer, timeoutMs]);
 
-  return { copied, copy, error };
+  return { copied, copy, error, reset };
 }

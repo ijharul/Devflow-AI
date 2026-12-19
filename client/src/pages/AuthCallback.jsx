@@ -1,15 +1,33 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import apiClient from '../api/apiClient';
 import { getSafeAuthError } from '../utils/validation';
 import { Loader2, AlertCircle, ArrowLeft } from 'lucide-react';
 
+function safeClearAuthStorage() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem('devflow_token');
+      localStorage.removeItem('devflow_user');
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
 export default function AuthCallback() {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { loginWithToken, refreshUser } = useAuth();
-  const handledRef = useRef(false);
+  const { loginWithToken } = useAuth();
+
+  // Capture callback parameters once before stripping them from the URL bar
+  // so React StrictMode effect re-invocations can still complete verification.
+  const [initialParams] = useState(() => ({
+    oauthError: searchParams.get('error'),
+    token: searchParams.get('token')?.trim() || '',
+    fallbackName: searchParams.get('name')?.trim() || '',
+  }));
 
   const [showFallback, setShowFallback] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -25,88 +43,81 @@ export default function AuthCallback() {
   }, []);
 
   useEffect(() => {
-    if (handledRef.current) return;
-    handledRef.current = true;
-
+    const controller = new AbortController();
     let active = true;
 
     async function completeAuth() {
-      const oauthError = searchParams.get('error');
+      const { oauthError, token, fallbackName } = initialParams;
+
+      if (typeof window !== 'undefined' && (window.location.search || window.location.hash)) {
+        window.history.replaceState(null, '', '/auth/callback');
+      }
+
       if (oauthError) {
         const safeMsg = getSafeAuthError(oauthError) || 'Authentication failed. Please try again.';
-        if (active) setErrorMsg(safeMsg);
-        navigate(`/login?error=${encodeURIComponent(oauthError)}`, { replace: true });
+        if (active && !controller.signal.aborted) {
+          setErrorMsg(safeMsg);
+          navigate(`/login?error=${encodeURIComponent(oauthError)}`, { replace: true });
+        }
         return;
       }
-
-      const token = searchParams.get('token')?.trim();
-      const id = searchParams.get('id')?.trim() || '';
-      const name = searchParams.get('name')?.trim() || '';
-      const email = searchParams.get('email')?.trim() || '';
 
       if (!token) {
-        if (active) setErrorMsg(getSafeAuthError('oauth_failed') || 'Authentication failed. Please try again.');
-        navigate('/login?error=oauth_failed', { replace: true });
+        if (active && !controller.signal.aborted) {
+          setErrorMsg(getSafeAuthError('oauth_failed') || 'Authentication failed. Please try again.');
+          navigate('/login?error=oauth_failed', { replace: true });
+        }
         return;
       }
-
-      if (id && name && email) {
-        loginWithToken(token, { id, name, email });
-        if (active) navigate('/', { replace: true });
-        return;
-      }
-
-      const partialUser = (id || name || email)
-        ? { ...(id ? { id } : {}), ...(name ? { name } : {}), ...(email ? { email } : {}) }
-        : null;
 
       try {
-        localStorage.setItem('devflow_token', token);
         const res = await apiClient.get('/auth/me', {
           headers: { Authorization: `Bearer ${token}` },
           cache: false,
+          signal: controller.signal,
         });
+
+        if (!active || controller.signal.aborted) return;
+
         const me = res?.data?.user || res?.data?.data || null;
-        if (me && (me.id || me._id)) {
+        const userId = me?.id || me?._id;
+        const userEmail = typeof me?.email === 'string' ? me.email.trim() : '';
+
+        if (userId && userEmail) {
           loginWithToken(token, {
-            id: me.id || me._id,
-            name: me.name || name,
-            email: me.email || email,
+            id: userId,
+            name: typeof me.name === 'string' && me.name.trim() ? me.name.trim() : fallbackName,
+            email: userEmail,
           });
-          if (active) navigate('/', { replace: true });
+          navigate('/', { replace: true });
           return;
         }
-      } catch {
-        // Fall through to partial-user / refreshUser recovery
-      }
-
-      if (typeof refreshUser === 'function') {
-        try {
-          loginWithToken(token, partialUser);
-          await refreshUser();
-          if (localStorage.getItem('devflow_user') && localStorage.getItem('devflow_user') !== 'null') {
-            if (active) navigate('/', { replace: true });
-            return;
-          }
-        } catch {
-          // Clear invalid session below
+      } catch (err) {
+        if (
+          !active ||
+          controller.signal.aborted ||
+          err?.code === 'ERR_CANCELED' ||
+          err?.name === 'AbortError' ||
+          err?.name === 'CanceledError'
+        ) {
+          return;
         }
       }
 
-      localStorage.removeItem('devflow_token');
-      localStorage.removeItem('devflow_user');
-      if (active) {
-        setErrorMsg(getSafeAuthError('oauth_failed') || 'Authentication failed. Please try again.');
-        navigate('/login?error=oauth_failed', { replace: true });
-      }
+      if (!active || controller.signal.aborted) return;
+
+      safeClearAuthStorage();
+      setErrorMsg(getSafeAuthError('oauth_failed') || 'Authentication failed. Please try again.');
+      navigate('/login?error=oauth_failed', { replace: true });
     }
 
     completeAuth();
 
     return () => {
       active = false;
+      controller.abort();
     };
-  }, [searchParams, loginWithToken, refreshUser, navigate]);
+  }, [initialParams, loginWithToken, navigate]);
 
   return (
     <main
@@ -122,7 +133,7 @@ export default function AuthCallback() {
     >
       <div
         role={errorMsg ? 'alert' : 'status'}
-        aria-live="polite"
+        aria-live={errorMsg ? 'assertive' : 'polite'}
         className="card"
         style={{
           background: 'var(--bg-surface)',

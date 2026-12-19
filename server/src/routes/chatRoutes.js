@@ -20,10 +20,27 @@ router.post(
   '/message',
   protect,
   [
-    body('message').trim().notEmpty().withMessage('Message is required').isLength({ max: 2000 }),
-    body('history').optional().isArray({ max: 50 }).withMessage('History must be an array with at most 50 messages'),
-    body('history.*.role').isIn(['user', 'assistant']).withMessage('History message role must be user or assistant'),
-    body('history.*.content').isString().isLength({ max: 4000 }).withMessage('History message content must be a string up to 4000 characters'),
+    body('message')
+      .isString()
+      .withMessage('Message must be a string')
+      .bail()
+      .trim()
+      .notEmpty()
+      .withMessage('Message is required')
+      .isLength({ max: 2000 })
+      .withMessage('Message must be at most 2000 characters'),
+    body('history')
+      .optional({ values: 'null' })
+      .isArray({ max: 20 })
+      .withMessage('History must be an array with at most 20 messages'),
+    body('history.*.role')
+      .isIn(['user', 'assistant'])
+      .withMessage('History message role must be user or assistant'),
+    body('history.*.content')
+      .isString()
+      .withMessage('History message content must be a string')
+      .isLength({ max: 4000 })
+      .withMessage('History message content must be a string up to 4000 characters'),
   ],
   handleValidation,
   checkQuota,

@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import { User, Terminal } from 'lucide-react';
 import SafeMarkdown from '../common/SafeMarkdown';
 import CopyButton from '../common/CopyButton';
@@ -14,8 +13,6 @@ function formatTimestamp(raw) {
 }
 
 export default function MessageBubble({ message }) {
-  const [showActions, setShowActions] = useState(false);
-
   if (!message) return null;
 
   const isUser = message.role === 'user';
@@ -31,14 +28,6 @@ export default function MessageBubble({ message }) {
     <article
       className="animate-fade-up"
       aria-label={isUser ? 'User message' : 'Assistant message'}
-      onMouseEnter={() => setShowActions(true)}
-      onMouseLeave={() => setShowActions(false)}
-      onFocus={() => setShowActions(true)}
-      onBlur={(e) => {
-        if (!e.currentTarget.contains(e.relatedTarget)) {
-          setShowActions(false);
-        }
-      }}
       style={{
         display: 'flex',
         gap: '0.75rem',
@@ -134,12 +123,7 @@ export default function MessageBubble({ message }) {
           )}
 
           {safeContent.length > 0 && (
-            <div
-              style={{
-                opacity: showActions ? 1 : 0.62,
-                transition: 'opacity 0.15s ease',
-              }}
-            >
+            <div style={{ color: 'var(--text-3)' }}>
               <CopyButton
                 text={safeContent}
                 label="Copy"
@@ -147,7 +131,7 @@ export default function MessageBubble({ message }) {
                 size={12}
                 ariaLabel="Copy message"
                 className="btn-ghost"
-                style={{ padding: '0.2rem 0.45rem', fontSize: '0.68rem' }}
+                style={{ padding: '0.25rem 0.5rem', minHeight: 26, fontSize: '0.68rem' }}
               />
             </div>
           )}

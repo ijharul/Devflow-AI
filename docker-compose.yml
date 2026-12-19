@@ -3,18 +3,29 @@ services:
     build: ./server
     container_name: devflow-server
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
       - NODE_ENV=production
       - PORT=5000
+      - SERVER_URL=${SERVER_URL:-}
       - MONGODB_URI=${MONGODB_URI}
       - JWT_SECRET=${JWT_SECRET}
       - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-7d}
       - GROQ_API_KEY=${GROQ_API_KEY}
-      - CLIENT_URL=http://localhost:3000
+      - GROQ_MODEL=${GROQ_MODEL:-openai/gpt-oss-120b}
+      - AI_DAILY_LIMIT=${AI_DAILY_LIMIT:-20}
+      - CLIENT_URL=${CLIENT_URL:-http://localhost:3000}
+      - ALLOWED_ORIGINS=${ALLOWED_ORIGINS:-}
+      - GOOGLE_CLIENT_ID=${GOOGLE_CLIENT_ID:-}
+      - GOOGLE_CLIENT_SECRET=${GOOGLE_CLIENT_SECRET:-}
+      - GITHUB_CLIENT_ID=${GITHUB_CLIENT_ID:-}
+      - GITHUB_CLIENT_SECRET=${GITHUB_CLIENT_SECRET:-}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - RESEND_API_KEY=${RESEND_API_KEY:-}
+      - RESEND_FROM_EMAIL=${RESEND_FROM_EMAIL:-}
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/api/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/api/ready"]
       interval: 30s
       timeout: 5s
       start_period: 15s

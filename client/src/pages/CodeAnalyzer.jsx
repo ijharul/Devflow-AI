@@ -1,5 +1,5 @@
-import { useState, useRef, useCallback } from 'react';
-import { Code2, Send, RotateCcw, Undo2 } from 'lucide-react';
+import { useState, useRef, useEffect, useCallback } from 'react';
+import { Code2, Send, RotateCcw, Undo2, AlertTriangle } from 'lucide-react';
 import apiClient from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
 import PageHeader from '../components/common/PageHeader';
@@ -57,26 +57,65 @@ export default function CodeAnalyzer() {
   const [undoSnapshot, setUndoSnapshot] = useState(null);
 
   const textareaRef = useRef(null);
+  const abortControllerRef = useRef(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      inFlightRef.current = false;
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
 
   const handleAnalyze = useCallback(async () => {
     const trimmed = code.trim();
-    if (!trimmed || loading) return;
+    if (!trimmed || inFlightRef.current || loading) return;
     if (code.length > MAX_CODE_LENGTH) {
       setError(`Code exceeds the ${MAX_CODE_LENGTH.toLocaleString()} character limit.`);
       return;
     }
+
+    abortControllerRef.current?.abort();
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    inFlightRef.current = true;
 
     setLoading(true);
     setError('');
     setUndoSnapshot(null);
 
     try {
-      const { data } = await apiClient.post('/code/analyze', { code, language });
-      setResult(data?.data ?? null);
+      const { data } = await apiClient.post(
+        '/code/analyze',
+        { code, language },
+        { signal: controller.signal }
+      );
+      if (!mountedRef.current || controller.signal.aborted) return;
+      if (!data?.data) {
+        throw new Error('Server returned an empty analysis result. Please try again.');
+      }
+      setResult(data.data);
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        controller.signal.aborted ||
+        err?.name === 'AbortError' ||
+        err?.name === 'CanceledError' ||
+        err?.code === 'ERR_CANCELED'
+      ) {
+        return;
+      }
       setError(err?.message || 'Failed to analyze code. Please try again.');
     } finally {
-      setLoading(false);
+      if (mountedRef.current && abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+        inFlightRef.current = false;
+        setLoading(false);
+      }
     }
   }, [code, language, loading]);
 
@@ -121,16 +160,34 @@ export default function CodeAnalyzer() {
     });
   };
 
+  const handlePaste = useCallback(
+    (e) => {
+      const pasted = e.clipboardData?.getData('text') || '';
+      if (!pasted) return;
+      const target = e.currentTarget;
+      const start = target.selectionStart ?? code.length;
+      const end = target.selectionEnd ?? code.length;
+      const nextLength = code.length - (end - start) + pasted.length;
+      if (nextLength > MAX_CODE_LENGTH) {
+        toast.warning(
+          `Pasted code exceeds ${MAX_CODE_LENGTH.toLocaleString()} characters and will be truncated.`
+        );
+      }
+    },
+    [code.length, toast]
+  );
+
   const handleKeyDown = (e) => {
-    if (e.key === 'Tab') {
+    if (e.key === 'Tab' && !e.shiftKey) {
       e.preventDefault();
       const target = e.currentTarget;
+      const currentValue = target.value;
       const start = target.selectionStart;
       const end = target.selectionEnd;
       const selectedLength = end - start;
-      if (code.length + 2 - selectedLength > MAX_CODE_LENGTH) return;
+      if (currentValue.length + 2 - selectedLength > MAX_CODE_LENGTH) return;
 
-      const updated = `${code.slice(0, start)}  ${code.slice(end)}`;
+      const updated = `${currentValue.slice(0, start)}  ${currentValue.slice(end)}`;
       setCode(updated);
 
       requestAnimationFrame(() => {
@@ -144,7 +201,7 @@ export default function CodeAnalyzer() {
 
     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
       e.preventDefault();
-      if (code.trim() && !loading) {
+      if (code.trim() && !inFlightRef.current && !loading) {
         handleAnalyze();
       }
     }
@@ -172,12 +229,9 @@ export default function CodeAnalyzer() {
 
       <form onSubmit={handleSubmit}>
         <div
-          className="card"
+          className="card editor-card"
           style={{
             overflow: 'hidden',
-            background: 'var(--bg-surface)',
-            border: '1px solid var(--border)',
-            borderRadius: 'var(--radius-lg)',
           }}
         >
           {/* Toolbar */}
@@ -218,6 +272,7 @@ export default function CodeAnalyzer() {
                     <button
                       key={lang}
                       type="button"
+                      disabled={loading}
                       aria-pressed={active}
                       onClick={() => setLanguage(active ? '' : lang)}
                       style={{
@@ -229,7 +284,8 @@ export default function CodeAnalyzer() {
                         border: `1px solid ${active ? 'var(--accent-border)' : 'var(--border)'}`,
                         background: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
                         color: active ? 'var(--accent)' : 'var(--text-2)',
-                        cursor: 'pointer',
+                        cursor: loading ? 'not-allowed' : 'pointer',
+                        opacity: loading ? 0.55 : 1,
                       }}
                     >
                       {lang}
@@ -243,6 +299,7 @@ export default function CodeAnalyzer() {
               {undoSnapshot && (
                 <button
                   type="button"
+                  disabled={loading}
                   onClick={handleUndoSample}
                   className="btn-ghost"
                   style={{ padding: '0.35rem 0.625rem', fontSize: '0.75rem' }}
@@ -253,6 +310,7 @@ export default function CodeAnalyzer() {
               )}
               <button
                 type="button"
+                disabled={loading}
                 onClick={handleLoadSample}
                 className="btn-secondary"
                 style={{ padding: '0.35rem 0.75rem', fontSize: '0.75rem' }}
@@ -293,6 +351,7 @@ export default function CodeAnalyzer() {
             id="code-review-input"
             value={code}
             onChange={(e) => setCode(e.target.value)}
+            onPaste={handlePaste}
             onKeyDown={handleKeyDown}
             placeholder={placeholder}
             rows={16}
@@ -346,7 +405,7 @@ export default function CodeAnalyzer() {
                   color: 'var(--text-4)',
                 }}
               >
-                Tab: 2 spaces · Ctrl/Cmd+Enter: review
+                Tab: 2 spaces · Shift+Tab: exit · Ctrl/Cmd+Enter: review
               </span>
             </div>
 
@@ -395,6 +454,17 @@ export default function CodeAnalyzer() {
           onRetry={code.trim() ? handleAnalyze : undefined}
           onDismiss={() => setError('')}
         />
+      )}
+
+      {error && result && (
+        <div
+          className="alert alert-warning"
+          role="status"
+          style={{ marginTop: '0.75rem', alignItems: 'center' }}
+        >
+          <AlertTriangle size={15} aria-hidden="true" style={{ flexShrink: 0 }} />
+          <span>Showing the previous analysis below. Your latest request failed.</span>
+        </div>
       )}
 
       {result && (

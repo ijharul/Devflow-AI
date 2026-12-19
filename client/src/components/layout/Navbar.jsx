@@ -30,24 +30,30 @@ function resolveBreadcrumb(pathname) {
 }
 
 function getUserInitials(user) {
-  const source = (user?.name || user?.email || '').trim();
-  if (!source) return 'U';
-  if (user?.name) {
-    const parts = source.split(/\s+/).filter(Boolean);
+  const name = typeof user?.name === 'string' ? user.name.trim() : '';
+  if (name) {
+    const parts = name.split(/\s+/).filter(Boolean);
     if (parts.length >= 2) {
       return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
     }
     return parts[0].slice(0, 2).toUpperCase();
   }
-  return source[0].toUpperCase();
+  const email = typeof user?.email === 'string' ? user.email.trim() : '';
+  if (email) {
+    return email[0].toUpperCase();
+  }
+  return 'U';
 }
 
 function getDisplayName(user) {
-  if (user?.name) {
-    return user.name.trim().split(/\s+/)[0];
+  const name = typeof user?.name === 'string' ? user.name.trim() : '';
+  if (name) {
+    return name.split(/\s+/)[0];
   }
-  if (user?.email) {
-    return user.email.split('@')[0];
+  const email = typeof user?.email === 'string' ? user.email.trim() : '';
+  if (email) {
+    const localPart = email.split('@')[0].trim();
+    return localPart || email;
   }
   return 'Account';
 }
@@ -79,6 +85,7 @@ export default function Navbar({ onToggleSidebar, onOpenPalette, sidebarOpen }) 
         <button
           type="button"
           className="icon-btn mobile-menu-toggle"
+          aria-controls="primary-sidebar"
           aria-label={sidebarOpen ? 'Close navigation menu' : 'Open navigation menu'}
           aria-expanded={Boolean(sidebarOpen)}
           onClick={onToggleSidebar}
@@ -141,18 +148,12 @@ export default function Navbar({ onToggleSidebar, onOpenPalette, sidebarOpen }) 
           type="button"
           onClick={() => onOpenPalette?.()}
           aria-label={`Jump to page or command (${shortcutLabel})`}
-          className="btn-ghost"
+          className="btn-secondary"
           style={{
             height: 32,
             padding: '0 0.55rem',
             gap: '0.45rem',
-            background: 'var(--bg-muted)',
-            border: '1px solid var(--border)',
-            borderRadius: 'var(--radius-sm)',
-            color: 'var(--text-3)',
             fontSize: '0.78rem',
-            fontWeight: 500,
-            whiteSpace: 'nowrap',
           }}
         >
           <Search size={13} strokeWidth={1.9} aria-hidden="true" />
@@ -166,7 +167,7 @@ export default function Navbar({ onToggleSidebar, onOpenPalette, sidebarOpen }) 
               lineHeight: 1,
               padding: '3px 5px',
               borderRadius: 'var(--radius-xs)',
-              background: 'var(--bg-surface)',
+              background: 'var(--bg-muted)',
               border: '1px solid var(--border)',
               color: 'var(--text-3)',
               marginLeft: '0.15rem',
@@ -210,14 +211,13 @@ export default function Navbar({ onToggleSidebar, onOpenPalette, sidebarOpen }) 
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '0.45rem',
-            padding: '2px 8px 2px 3px',
+            padding: 3,
             borderRadius: 999,
             background: 'var(--bg-muted)',
             border: '1px solid var(--border)',
             maxWidth: 160,
           }}
-          title={user?.email || user?.name || 'Signed in user'}
+          title={user?.email?.trim() || user?.name?.trim() || 'Signed in user'}
         >
           <span
             aria-hidden="true"
@@ -242,6 +242,8 @@ export default function Navbar({ onToggleSidebar, onOpenPalette, sidebarOpen }) 
           <span
             className="desktop-only"
             style={{
+              marginLeft: '0.45rem',
+              paddingRight: 5,
               fontSize: '0.78rem',
               fontWeight: 500,
               color: 'var(--text-2)',

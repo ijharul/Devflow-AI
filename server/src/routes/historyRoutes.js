@@ -1,5 +1,5 @@
 const { Router } = require('express');
-const { param, validationResult } = require('express-validator');
+const { param, query, validationResult } = require('express-validator');
 const { protect } = require('../middleware/authMiddleware');
 const { getAll, getOne, deleteOne, toggleStar, clearAll } = require('../controllers/historyController');
 
@@ -18,14 +18,25 @@ const handleValidation = (req, res, next) => {
 };
 
 const idValidation = [
-  param('id').isMongoId().withMessage('Invalid history ID'),
+  param('id').isString().bail().isMongoId().withMessage('Invalid history ID'),
+];
+
+const listQueryValidation = [
+  query('type').optional({ values: 'null' }).isString().withMessage('Invalid history type').bail().isLength({ max: 50 }),
+  query('starred').optional({ values: 'null' }).isString().withMessage('Invalid starred filter').bail().isLength({ max: 10 }),
+  query('page').optional({ values: 'null' }).isString().withMessage('Invalid page parameter').bail().isLength({ max: 10 }),
+  query('limit').optional({ values: 'null' }).isString().withMessage('Invalid limit parameter').bail().isLength({ max: 10 }),
+];
+
+const clearQueryValidation = [
+  query('type').optional({ values: 'null' }).isString().withMessage('Invalid history type').bail().isLength({ max: 50 }),
 ];
 
 router.use(protect);
 
 // DELETE /clear must be registered before DELETE /:id to avoid route conflict
-router.get('/', getAll);
-router.delete('/clear', clearAll);
+router.get('/', listQueryValidation, handleValidation, getAll);
+router.delete('/clear', clearQueryValidation, handleValidation, clearAll);
 router.get('/:id', idValidation, handleValidation, getOne);
 router.delete('/:id', idValidation, handleValidation, deleteOne);
 router.patch('/:id/star', idValidation, handleValidation, toggleStar);

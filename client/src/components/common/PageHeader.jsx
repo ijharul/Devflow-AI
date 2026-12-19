@@ -105,6 +105,7 @@ export default function PageHeader({
               letterSpacing: '-0.02em',
               color: 'var(--text-1)',
               margin: 0,
+              overflowWrap: 'anywhere',
             }}
           >
             {title}
@@ -119,6 +120,7 @@ export default function PageHeader({
                 lineHeight: 1.55,
                 marginTop: '0.375rem',
                 maxWidth: '62ch',
+                overflowWrap: 'anywhere',
               }}
             >
               {subtitle}
@@ -134,7 +136,8 @@ export default function PageHeader({
             alignItems: 'center',
             gap: '0.5rem',
             flexWrap: 'wrap',
-            flexShrink: 0,
+            minWidth: 0,
+            maxWidth: '100%',
           }}
         >
           {actions}

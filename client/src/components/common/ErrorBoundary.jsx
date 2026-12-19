@@ -1,6 +1,21 @@
 import { Component } from 'react';
 import { AlertCircle, Home, RefreshCw } from 'lucide-react';
 
+const CHUNK_LOAD_ERROR_RE =
+  /Failed to fetch dynamically imported module|Loading (?:CSS )?chunk .+ failed|Importing a module script failed|ChunkLoadError|dynamically imported module|Unable to preload CSS/i;
+
+function isChunkLoadError(error) {
+  if (!error) return false;
+  if (error.name === 'ChunkLoadError') return true;
+  const message =
+    typeof error === 'string'
+      ? error
+      : typeof error.message === 'string'
+        ? error.message
+        : '';
+  return CHUNK_LOAD_ERROR_RE.test(message);
+}
+
 export default class ErrorBoundary extends Component {
   constructor(props) {
     super(props);
@@ -34,8 +49,17 @@ export default class ErrorBoundary extends Component {
       return this.props.children;
     }
 
-    const rawMessage = this.state.error?.message || 'An unexpected rendering error occurred.';
-    const briefMessage = rawMessage.length > 280 ? `${rawMessage.slice(0, 277)}…` : rawMessage;
+    const isDev = Boolean(import.meta.env?.DEV);
+    const isStaleChunk = isChunkLoadError(this.state.error);
+    const rawMessage =
+      typeof this.state.error?.message === 'string' && this.state.error.message.trim()
+        ? this.state.error.message.trim()
+        : '';
+    const devMessage = rawMessage
+      ? rawMessage.length > 280
+        ? `${rawMessage.slice(0, 277)}…`
+        : rawMessage
+      : 'An unexpected rendering error occurred.';
 
     return (
       <div
@@ -87,7 +111,7 @@ export default class ErrorBoundary extends Component {
                   margin: 0,
                 }}
               >
-                Something went wrong
+                {isStaleChunk ? 'New version available' : 'Something went wrong'}
               </h2>
               <p
                 style={{
@@ -97,27 +121,31 @@ export default class ErrorBoundary extends Component {
                   marginTop: '0.45rem',
                 }}
               >
-                This view hit an unexpected error. Try resetting the view, reloading the page, or returning home.
+                {isStaleChunk
+                  ? 'A newer version of DevFlow was deployed, so part of this view could not be loaded. Reload the page to get the latest version.'
+                  : 'This view hit an unexpected error. Try resetting the view, reloading the page, or returning home.'}
               </p>
             </div>
           </div>
 
-          <div
-            className="panel-muted"
-            style={{
-              marginTop: '1.25rem',
-              padding: '0.75rem 0.9rem',
-              borderRadius: 'var(--radius-sm)',
-              border: '1px solid var(--border)',
-              fontFamily: 'var(--font-mono)',
-              fontSize: '0.76rem',
-              lineHeight: 1.5,
-              color: 'var(--text-2)',
-              overflowWrap: 'anywhere',
-            }}
-          >
-            {briefMessage}
-          </div>
+          {isDev ? (
+            <div
+              className="panel-muted"
+              style={{
+                marginTop: '1.25rem',
+                padding: '0.75rem 0.9rem',
+                borderRadius: 'var(--radius-sm)',
+                border: '1px solid var(--border)',
+                fontFamily: 'var(--font-mono)',
+                fontSize: '0.76rem',
+                lineHeight: 1.5,
+                color: 'var(--text-2)',
+                overflowWrap: 'anywhere',
+              }}
+            >
+              {devMessage}
+            </div>
+          ) : null}
 
           <div
             style={{
@@ -128,13 +156,27 @@ export default class ErrorBoundary extends Component {
               marginTop: '1.5rem',
             }}
           >
-            <button type="button" className="btn-primary" onClick={this.handleReset}>
-              <RefreshCw size={14} aria-hidden="true" />
-              <span>Try Again</span>
-            </button>
-            <button type="button" className="btn-secondary" onClick={this.handleReload}>
-              <span>Reload Page</span>
-            </button>
+            {isStaleChunk ? (
+              <>
+                <button type="button" className="btn-primary" onClick={this.handleReload}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Reload Page</span>
+                </button>
+                <button type="button" className="btn-secondary" onClick={this.handleReset}>
+                  <span>Try Again</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button type="button" className="btn-primary" onClick={this.handleReset}>
+                  <RefreshCw size={14} aria-hidden="true" />
+                  <span>Try Again</span>
+                </button>
+                <button type="button" className="btn-secondary" onClick={this.handleReload}>
+                  <span>Reload Page</span>
+                </button>
+              </>
+            )}
             <button type="button" className="btn-ghost" onClick={this.handleGoHome}>
               <Home size={14} aria-hidden="true" />
               <span>Go Home</span>
