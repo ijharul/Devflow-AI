@@ -99,9 +99,9 @@ export default function PageHeader({
           <h1
             style={{
               fontFamily: 'var(--font-display)',
-              fontSize: 'clamp(1.7rem, 2.6vw, 2.25rem)',
-              fontWeight: 400,
-              lineHeight: 1.12,
+              fontSize: 'clamp(1.6rem, 2.4vw, 2.05rem)',
+              fontWeight: 600,
+              lineHeight: 1.15,
               letterSpacing: '-0.02em',
               color: 'var(--text-1)',
               margin: 0,

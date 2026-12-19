@@ -159,20 +159,9 @@ export default function Register() {
 
   return (
     <AuthShell
-      reverse
-      title="Set up your workspace."
-      subtitle="Save architecture blueprints, container drafts, debugging notes, and imported repositories."
-      footer={
-        <span>
-          Already have an account?{' '}
-          <Link
-            to="/login"
-            style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' }}
-          >
-            Sign in
-          </Link>
-        </span>
-      }
+      mode="register"
+      title="Create your account"
+      subtitle="Save diagrams, configs, debug notes, and GitHub repos."
     >
       {isSuccess ? (
         <div style={{ textAlign: 'left', padding: '0.5rem 0' }}>
@@ -242,9 +231,9 @@ export default function Register() {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-              gap: '0.625rem',
-              marginBottom: '1.25rem',
+              gridTemplateColumns: '1fr 1fr',
+              gap: '0.5rem',
+              marginBottom: '0.65rem',
             }}
           >
             <a
@@ -289,8 +278,8 @@ export default function Register() {
             style={{
               display: 'flex',
               alignItems: 'center',
-              gap: '0.75rem',
-              marginBottom: '1.25rem',
+              gap: '0.65rem',
+              marginBottom: '0.65rem',
             }}
           >
             <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
@@ -308,7 +297,7 @@ export default function Register() {
             <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
           </div>
 
-          <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem' }}>
             <div>
               <label htmlFor="register-name" style={labelStyle}>
                 Full name
@@ -440,21 +429,22 @@ export default function Register() {
                 style={{
                   listStyle: 'none',
                   padding: 0,
-                  margin: '0.625rem 0 0',
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-                  gap: '0.3rem 0.75rem',
+                  margin: '0.35rem 0 0',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: '0.2rem 0.7rem',
                 }}
               >
                 {passwordRules.map((rule) => (
                   <li
                     key={rule.id}
                     style={{
-                      display: 'flex',
+                      display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '0.35rem',
-                      fontSize: '0.75rem',
+                      gap: '0.25rem',
+                      fontSize: '0.69rem',
                       color: rule.met ? 'var(--green)' : 'var(--text-4)',
+                      whiteSpace: 'nowrap',
                     }}
                   >
                     {rule.met ? (
@@ -490,14 +480,14 @@ export default function Register() {
               disabled={loading}
               className="btn-primary"
               style={{
-                marginTop: '0.25rem',
+                marginTop: '0.2rem',
                 width: '100%',
                 display: 'inline-flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                gap: '0.45rem',
-                padding: '0.7rem 1rem',
-                fontSize: '0.9rem',
+                gap: '0.4rem',
+                padding: '0.6rem 1rem',
+                fontSize: '0.875rem',
               }}
             >
               {loading ? (
@@ -515,14 +505,13 @@ export default function Register() {
 
             <p
               style={{
-                fontSize: '0.75rem',
+                fontSize: '0.69rem',
                 color: 'var(--text-4)',
                 textAlign: 'center',
-                lineHeight: 1.5,
-                marginTop: '0.125rem',
+                lineHeight: 1.3,
               }}
             >
-              By creating an account, you agree to responsible workspace usage.
+              Responsible workspace usage applies.
             </p>
           </form>
         </>

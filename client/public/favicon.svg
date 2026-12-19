@@ -1,20 +1,20 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
   <title>DevFlow</title>
-  <rect width="32" height="32" rx="8" fill="#141413" />
+  <rect width="32" height="32" rx="8" fill="#111317" />
   <path
     d="M9.25 10H13C14.657 10 16 11.343 16 13V19C16 20.657 14.657 22 13 22H9.25"
-    stroke="#F7F6F2"
+    stroke="#FFFFFF"
     stroke-width="2"
     stroke-linecap="round"
     stroke-linejoin="round"
   />
   <path
     d="M16 16H22.25"
-    stroke="#F7F6F2"
+    stroke="#FFFFFF"
     stroke-width="2"
     stroke-linecap="round"
   />
-  <circle cx="9.25" cy="10" r="2.75" fill="#F7F6F2" />
-  <circle cx="9.25" cy="22" r="2.75" fill="#F7F6F2" />
-  <circle cx="22.25" cy="16" r="3.25" fill="#D94826" />
+  <circle cx="9.25" cy="10" r="2.75" fill="#FFFFFF" />
+  <circle cx="9.25" cy="22" r="2.75" fill="#FFFFFF" />
+  <circle cx="22.25" cy="16" r="3.25" fill="#0057B8" />
 </svg>

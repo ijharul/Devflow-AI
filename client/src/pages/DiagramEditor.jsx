@@ -607,7 +607,7 @@ export default function DiagramEditor() {
         throw new Error('Canvas 2D context is unavailable in this browser.');
       }
 
-      ctx.fillStyle = isDark ? '#141413' : '#F7F6F2';
+      ctx.fillStyle = isDark ? '#1F2329' : '#F8F9FA';
       ctx.fillRect(0, 0, canvasW, canvasH);
 
       const img = new Image();

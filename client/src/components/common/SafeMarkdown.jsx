@@ -438,7 +438,7 @@ function isBlockStart(lines, index) {
 }
 
 const HEADING_STYLES = {
-  1: { fontFamily: 'var(--font-display)', fontSize: '1.75rem', fontWeight: 400, marginTop: '1.25rem', marginBottom: '0.5rem', lineHeight: 1.2 },
+  1: { fontFamily: 'var(--font-display)', fontSize: '1.6rem', fontWeight: 600, marginTop: '1.25rem', marginBottom: '0.5rem', lineHeight: 1.2 },
   2: { fontFamily: 'var(--font-sans)', fontSize: '1.25rem', fontWeight: 700, marginTop: '1.2rem', marginBottom: '0.45rem', lineHeight: 1.3 },
   3: { fontFamily: 'var(--font-sans)', fontSize: '1.05rem', fontWeight: 700, marginTop: '1rem', marginBottom: '0.35rem', lineHeight: 1.35 },
   4: { fontFamily: 'var(--font-sans)', fontSize: '0.95rem', fontWeight: 650, marginTop: '0.9rem', marginBottom: '0.3rem', lineHeight: 1.4 },

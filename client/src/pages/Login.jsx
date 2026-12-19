@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import apiClient from '../api/apiClient';
@@ -383,19 +383,9 @@ export default function Login() {
       {showForgot && <ForgotPasswordModal onClose={() => setShowForgot(false)} />}
 
       <AuthShell
-        title="Sign in to your workspace."
-        subtitle="System blueprints, pipeline configs, and repository notes in one calm engineering desk."
-        footer={
-          <span>
-            New here?{' '}
-            <Link
-              to="/register"
-              style={{ color: 'var(--accent)', fontWeight: 600, textDecoration: 'none' }}
-            >
-              Create an account
-            </Link>
-          </span>
-        }
+        mode="login"
+        title="Welcome back"
+        subtitle="Sign in to access your diagrams, configs, and repos."
       >
         {topErr && (
           <div role="alert" style={errorBannerStyle}>
@@ -407,9 +397,9 @@ export default function Login() {
         <div
           style={{
             display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))',
-            gap: '0.625rem',
-            marginBottom: '1.25rem',
+            gridTemplateColumns: '1fr 1fr',
+            gap: '0.5rem',
+            marginBottom: '0.9rem',
           }}
         >
           <a
@@ -454,8 +444,8 @@ export default function Login() {
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '0.75rem',
-            marginBottom: '1.25rem',
+            gap: '0.65rem',
+            marginBottom: '0.9rem',
           }}
         >
           <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
@@ -473,7 +463,7 @@ export default function Login() {
           <div style={{ flex: 1, height: 1, background: 'var(--border)' }} />
         </div>
 
-        <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
           <div>
             <label htmlFor="login-email" style={labelStyle}>
               Email address
@@ -576,14 +566,14 @@ export default function Login() {
             disabled={loading}
             className="btn-primary"
             style={{
-              marginTop: '0.25rem',
+              marginTop: '0.15rem',
               width: '100%',
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              gap: '0.45rem',
-              padding: '0.7rem 1rem',
-              fontSize: '0.9rem',
+              gap: '0.4rem',
+              padding: '0.625rem 1rem',
+              fontSize: '0.875rem',
             }}
           >
             {loading ? (

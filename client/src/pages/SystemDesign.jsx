@@ -251,7 +251,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
       margin: 0;
       padding: 2rem 1.5rem 3rem;
       background: #FFFFFF;
-      color: #141413;
+      color: #111317;
       font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
       line-height: 1.55;
     }
@@ -266,8 +266,8 @@ function buildReportHtml(data, promptText, diagramSvg) {
       gap: 1rem;
       padding: 0.75rem 1rem;
       margin-bottom: 1.75rem;
-      background: #F7F6F2;
-      border: 1px solid #E4E1DA;
+      background: #F8F9FA;
+      border: 1px solid #E1E4E8;
       border-radius: 10px;
     }
     .print-note {
@@ -276,9 +276,9 @@ function buildReportHtml(data, promptText, diagramSvg) {
     }
     .print-btn {
       appearance: none;
-      background: #D94826;
+      background: #0057B8;
       color: #FFFFFF;
-      border: 1px solid #C23C1C;
+      border: 1px solid #004494;
       border-radius: 7px;
       padding: 0.45rem 0.9rem;
       font-size: 0.8125rem;
@@ -287,7 +287,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
       cursor: pointer;
     }
     .report-header {
-      border-bottom: 2px solid #141413;
+      border-bottom: 2px solid #111317;
       padding-bottom: 1rem;
       margin-bottom: 1.5rem;
     }
@@ -296,15 +296,15 @@ function buildReportHtml(data, promptText, diagramSvg) {
       font-weight: 700;
       letter-spacing: 0.12em;
       text-transform: uppercase;
-      color: #D94826;
+      color: #0057B8;
       margin-bottom: 0.35rem;
     }
     h1 {
       margin: 0 0 0.5rem;
-      font-family: Georgia, 'Iowan Old Style', 'Times New Roman', serif;
+      font-family: 'Inter', system-ui, -apple-system, sans-serif;
       font-size: 1.85rem;
       line-height: 1.2;
-      color: #141413;
+      color: #111317;
     }
     .overview {
       margin: 0;
@@ -320,7 +320,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
       margin: 1.25rem 0;
       padding: 1.125rem 1.25rem;
       background: #FFFFFF;
-      border: 1px solid #E4E1DA;
+      border: 1px solid #E1E4E8;
       border-radius: 10px;
       break-inside: avoid;
     }
@@ -330,7 +330,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.1em;
-      color: #D94826;
+      color: #0057B8;
     }
     .prose {
       margin: 0;
@@ -345,8 +345,8 @@ function buildReportHtml(data, promptText, diagramSvg) {
     }
     .comp-card {
       padding: 0.85rem;
-      background: #F7F6F2;
-      border: 1px solid #E4E1DA;
+      background: #F8F9FA;
+      border: 1px solid #E1E4E8;
       border-radius: 8px;
       break-inside: avoid;
     }
@@ -360,14 +360,14 @@ function buildReportHtml(data, promptText, diagramSvg) {
     }
     .comp-head strong {
       font-size: 0.9rem;
-      color: #141413;
+      color: #111317;
     }
     .comp-type {
       font-size: 0.65rem;
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.06em;
-      color: #D94826;
+      color: #0057B8;
     }
     .comp-desc {
       margin: 0;
@@ -381,9 +381,9 @@ function buildReportHtml(data, promptText, diagramSvg) {
       font-size: 0.72rem;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       background: #FFFFFF;
-      border: 1px solid #E4E1DA;
+      border: 1px solid #E1E4E8;
       border-radius: 5px;
-      color: #141413;
+      color: #111317;
     }
     .comp-meta, .kv-row {
       margin-top: 0.35rem;
@@ -392,7 +392,7 @@ function buildReportHtml(data, promptText, diagramSvg) {
     }
     .kv-key {
       font-weight: 600;
-      color: #141413;
+      color: #111317;
     }
     .stack-row {
       margin-bottom: 0.75rem;
@@ -418,10 +418,10 @@ function buildReportHtml(data, promptText, diagramSvg) {
       padding: 0.18rem 0.55rem;
       font-size: 0.75rem;
       font-weight: 500;
-      background: #F7F6F2;
-      border: 1px solid #E4E1DA;
+      background: #F8F9FA;
+      border: 1px solid #E1E4E8;
       border-radius: 99px;
-      color: #141413;
+      color: #111317;
     }
     ul {
       margin: 0;
@@ -439,28 +439,28 @@ function buildReportHtml(data, promptText, diagramSvg) {
       list-style: none;
       margin-left: -1.25rem;
       padding: 0.65rem 0.8rem;
-      background: #F7F6F2;
-      border: 1px solid #E4E1DA;
+      background: #F8F9FA;
+      border: 1px solid #E1E4E8;
       border-radius: 8px;
       break-inside: avoid;
     }
     pre {
       margin: 0;
       padding: 0.9rem 1rem;
-      background: #F3F1EC;
-      border: 1px solid #E4E1DA;
+      background: #F1F3F5;
+      border: 1px solid #E1E4E8;
       border-radius: 8px;
       overflow-x: auto;
       font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       font-size: 0.75rem;
       line-height: 1.5;
-      color: #141413;
+      color: #111317;
       white-space: pre-wrap;
       word-break: break-word;
     }
     .diagram-svg-frame {
       padding: 1rem;
-      border: 1px solid #E4E1DA;
+      border: 1px solid #E1E4E8;
       border-radius: 8px;
       overflow-x: auto;
       break-inside: avoid;

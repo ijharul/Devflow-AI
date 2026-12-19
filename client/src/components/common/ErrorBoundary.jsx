@@ -80,8 +80,8 @@ export default class ErrorBoundary extends Component {
               <h2
                 style={{
                   fontFamily: 'var(--font-display)',
-                  fontSize: '1.6rem',
-                  fontWeight: 400,
+                  fontSize: '1.5rem',
+                  fontWeight: 600,
                   lineHeight: 1.15,
                   color: 'var(--text-1)',
                   margin: 0,

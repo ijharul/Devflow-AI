@@ -5,8 +5,14 @@ const GoogleStrategy = require('passport-google-oauth20').Strategy;
 const GitHubStrategy = require('passport-github2').Strategy;
 const User = require('../models/User');
 
-const getBaseServerUrl = () =>
-  (process.env.SERVER_URL || `http://localhost:${process.env.PORT || 5000}`).trim().replace(/\/+$/, '');
+const DEFAULT_PROD_SERVER_URL = 'https://devflow-ai-91vt.onrender.com';
+
+const getBaseServerUrl = () => {
+  const explicit = (process.env.SERVER_URL || process.env.RENDER_EXTERNAL_URL || '').trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+  if (process.env.NODE_ENV === 'production') return DEFAULT_PROD_SERVER_URL;
+  return `http://localhost:${process.env.PORT || 5000}`;
+};
 
 const sanitizeDisplayName = (rawName) => {
   const cleaned = typeof rawName === 'string' ? rawName.trim().slice(0, 50) : '';
