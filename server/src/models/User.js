@@ -6,15 +6,25 @@ const userSchema = new mongoose.Schema(
     name: { type: String, required: [true, 'Name is required'], trim: true, maxlength: 50 },
     email: { type: String, required: [true, 'Email is required'], unique: true, lowercase: true, trim: true, match: [/^\S+@\S+\.\S+$/, 'Valid email required'] },
     password: { type: String, required: [true, 'Password is required'], minlength: 6, select: false },
-    googleId: { type: String, select: false },
-    githubId: { type: String, select: false },
+    googleId: { type: String, select: false, unique: true, sparse: true },
+    githubId: { type: String, select: false, unique: true, sparse: true },
     githubAccessToken: { type: String, select: false },
     githubUsername: { type: String, default: null },
     avatar: { type: String, default: null },
     aiUsageCount: { type: Number, default: 0 },
     lastAiUsageDate: { type: Date, default: Date.now },
   },
-  { timestamps: true }
+  {
+    timestamps: true,
+    toJSON: {
+      transform: (_doc, ret) => {
+        delete ret.password;
+        delete ret.githubAccessToken;
+        delete ret.__v;
+        return ret;
+      },
+    },
+  }
 );
 
 userSchema.pre('save', async function () {
@@ -23,6 +33,7 @@ userSchema.pre('save', async function () {
 });
 
 userSchema.methods.comparePassword = async function (candidatePassword) {
+  if (!this.password || !candidatePassword) return false;
   return bcrypt.compare(candidatePassword, this.password);
 };
 

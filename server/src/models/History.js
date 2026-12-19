@@ -14,12 +14,12 @@ const historySchema = new mongoose.Schema(
     },
     title: {
       type: String,
-      maxlength: 200,
+      maxlength: 300,
     },
     prompt: {
       type: String,
       required: true,
-      maxlength: 2000,
+      maxlength: 10000,
     },
     result: {
       type: mongoose.Schema.Types.Mixed,
@@ -34,6 +34,7 @@ const historySchema = new mongoose.Schema(
 );
 
 historySchema.index({ user: 1, createdAt: -1 });
+historySchema.index({ user: 1, type: 1, createdAt: -1 });
 historySchema.index({ user: 1, starred: 1, createdAt: -1 });
 
 module.exports = mongoose.model('History', historySchema);

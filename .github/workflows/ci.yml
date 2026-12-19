@@ -6,6 +6,9 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   server:
     name: Server checks
@@ -22,10 +25,12 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - name: Check for syntax errors
-        run: node --check server.js src/app.js
+        run: find . -path ./node_modules -prune -o -name '*.js' -type f -print0 | xargs -0 -r -n1 node --check
+      - name: Run tests
+        run: npm test
 
   client:
-    name: Client build
+    name: Client checks and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -38,7 +43,10 @@ jobs:
           cache: npm
           cache-dependency-path: client/package-lock.json
       - run: npm ci
-      - run: npm run build
+      - name: Lint client
+        run: npm run lint
+      - name: Build client
+        run: npm run build
 
   docker:
     name: Docker build test
@@ -49,4 +57,4 @@ jobs:
       - name: Build server image
         run: docker build -t devflow-server ./server
       - name: Build client image
-        run: docker build -t devflow-client ./client
+        run: docker build --build-arg VITE_API_URL=/api -t devflow-client ./client

@@ -1,52 +1,178 @@
 import { useState, useRef, useEffect } from 'react';
 import apiClient from '../api/apiClient';
+import { useToast } from '../context/ToastContext';
+import { sanitizeFilename, downloadTextFile } from '../utils/download';
+import PageHeader from '../components/common/PageHeader';
+import SafeMarkdown from '../components/common/SafeMarkdown';
+import ErrorMessage from '../components/common/ErrorMessage';
 import {
-  GraduationCap, Send, RotateCcw, Trophy, Target, ChevronRight,
-  CheckCircle, XCircle, AlertCircle, Lightbulb, Star
+  GraduationCap,
+  Send,
+  RotateCcw,
+  Trophy,
+  Target,
+  ChevronRight,
+  ChevronDown,
+  ChevronUp,
+  CheckCircle,
+  XCircle,
+  AlertCircle,
+  Lightbulb,
+  Star,
+  Download,
+  ListChecks,
 } from 'lucide-react';
 
+const MAX_ANSWER_LENGTH = 5000;
+const QUESTION_COUNTS = [3, 5, 7];
+
 const TOPICS = [
-  { key: 'System Design', label: 'System Design', color: '#a78bfa', bg: 'rgba(167,139,250,0.1)', border: 'rgba(167,139,250,0.2)' },
-  { key: 'JavaScript', label: 'JavaScript', color: '#fbbf24', bg: 'rgba(251,191,36,0.1)', border: 'rgba(251,191,36,0.2)' },
-  { key: 'React', label: 'React', color: '#60a5fa', bg: 'rgba(96,165,250,0.1)', border: 'rgba(96,165,250,0.2)' },
-  { key: 'Node.js', label: 'Node.js', color: '#34d399', bg: 'rgba(52,211,153,0.1)', border: 'rgba(52,211,153,0.2)' },
-  { key: 'DevOps & Docker', label: 'DevOps', color: '#60a5fa', bg: 'rgba(96,165,250,0.1)', border: 'rgba(96,165,250,0.2)' },
-  { key: 'Data Structures & Algorithms', label: 'DSA', color: '#fb923c', bg: 'rgba(251,146,60,0.1)', border: 'rgba(251,146,60,0.2)' },
-  { key: 'Databases & SQL', label: 'Databases', color: '#a78bfa', bg: 'rgba(167,139,250,0.1)', border: 'rgba(167,139,250,0.2)' },
-  { key: 'TypeScript', label: 'TypeScript', color: '#60a5fa', bg: 'rgba(96,165,250,0.1)', border: 'rgba(96,165,250,0.2)' },
-  { key: 'Python', label: 'Python', color: '#34d399', bg: 'rgba(52,211,153,0.1)', border: 'rgba(52,211,153,0.2)' },
-  { key: 'Security & Auth', label: 'Security', color: '#f87171', bg: 'rgba(248,113,113,0.1)', border: 'rgba(248,113,113,0.2)' },
+  { key: 'System Design', label: 'System Design', color: 'var(--accent)', bg: 'var(--accent-soft)', border: 'var(--accent-border)' },
+  { key: 'JavaScript', label: 'JavaScript', color: 'var(--yellow)', bg: 'var(--yellow-soft)', border: 'color-mix(in srgb, var(--yellow) 32%, transparent)' },
+  { key: 'React', label: 'React', color: 'var(--blue)', bg: 'var(--blue-soft)', border: 'color-mix(in srgb, var(--blue) 32%, transparent)' },
+  { key: 'Node.js', label: 'Node.js', color: 'var(--green)', bg: 'var(--green-soft)', border: 'color-mix(in srgb, var(--green) 32%, transparent)' },
+  { key: 'DevOps & Docker', label: 'DevOps', color: 'var(--teal)', bg: 'var(--teal-soft)', border: 'color-mix(in srgb, var(--teal) 32%, transparent)' },
+  { key: 'Data Structures & Algorithms', label: 'DSA', color: 'var(--accent)', bg: 'var(--accent-soft)', border: 'var(--accent-border)' },
+  { key: 'Databases & SQL', label: 'Databases', color: 'var(--blue)', bg: 'var(--blue-soft)', border: 'color-mix(in srgb, var(--blue) 32%, transparent)' },
+  { key: 'TypeScript', label: 'TypeScript', color: 'var(--teal)', bg: 'var(--teal-soft)', border: 'color-mix(in srgb, var(--teal) 32%, transparent)' },
+  { key: 'Python', label: 'Python', color: 'var(--green)', bg: 'var(--green-soft)', border: 'color-mix(in srgb, var(--green) 32%, transparent)' },
+  { key: 'Security & Auth', label: 'Security', color: 'var(--red)', bg: 'var(--red-soft)', border: 'color-mix(in srgb, var(--red) 32%, transparent)' },
 ];
 
 const LEVELS = [
-  { key: 'Junior', label: 'Junior', desc: '0-2 years', color: '#34d399' },
-  { key: 'Mid-level', label: 'Mid-level', desc: '2-5 years', color: '#fbbf24' },
-  { key: 'Senior', label: 'Senior', desc: '5+ years', color: '#f87171' },
+  { key: 'Junior', label: 'Junior', desc: '0–2 years experience', color: 'var(--green)', bg: 'var(--green-soft)', border: 'color-mix(in srgb, var(--green) 32%, transparent)' },
+  { key: 'Mid-level', label: 'Mid-level', desc: '2–5 years experience', color: 'var(--yellow)', bg: 'var(--yellow-soft)', border: 'color-mix(in srgb, var(--yellow) 32%, transparent)' },
+  { key: 'Senior', label: 'Senior', desc: '5+ years experience', color: 'var(--red)', bg: 'var(--red-soft)', border: 'color-mix(in srgb, var(--red) 32%, transparent)' },
 ];
 
 const GRADE_CONFIG = {
-  'Excellent': { color: '#34d399', icon: Trophy },
-  'Good': { color: '#a78bfa', icon: Star },
-  'Satisfactory': { color: '#fbbf24', icon: CheckCircle },
-  'Needs Improvement': { color: '#fb923c', icon: AlertCircle },
-  'Poor': { color: '#f87171', icon: XCircle },
+  Excellent: { color: 'var(--green)', bg: 'var(--green-soft)', icon: Trophy },
+  Good: { color: 'var(--blue)', bg: 'var(--blue-soft)', icon: Star },
+  Satisfactory: { color: 'var(--yellow)', bg: 'var(--yellow-soft)', icon: CheckCircle },
+  'Needs Improvement': { color: 'var(--accent)', bg: 'var(--accent-soft)', icon: AlertCircle },
+  Poor: { color: 'var(--red)', bg: 'var(--red-soft)', icon: XCircle },
 };
 
-const ScoreBar = ({ score }) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-    <div style={{ flex: 1, height: 8, background: '#1e2136', borderRadius: 99, overflow: 'hidden' }}>
-      <div style={{ height: '100%', width: `${score * 10}%`, borderRadius: 99, background: score >= 8 ? '#34d399' : score >= 6 ? '#a78bfa' : score >= 4 ? '#fbbf24' : '#f87171', transition: 'width 0.5s ease' }} />
+const getScoreColor = (score) => {
+  if (score >= 8) return 'var(--green)';
+  if (score >= 6) return 'var(--blue)';
+  if (score >= 4) return 'var(--yellow)';
+  return 'var(--red)';
+};
+
+const clampScore = (raw) => {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return 0;
+  return Math.min(10, Math.max(0, num));
+};
+
+const ScoreBar = ({ score, label = 'Score' }) => {
+  const safeScore = clampScore(score);
+  const color = getScoreColor(safeScore);
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+      <div
+        role="progressbar"
+        aria-label={label}
+        aria-valuenow={safeScore}
+        aria-valuemin={0}
+        aria-valuemax={10}
+        style={{
+          flex: 1,
+          height: 8,
+          background: 'var(--bg-muted)',
+          border: '1px solid var(--border-sub)',
+          borderRadius: 99,
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            height: '100%',
+            width: `${safeScore * 10}%`,
+            borderRadius: 99,
+            background: color,
+            transition: 'width 0.35s ease',
+          }}
+        />
+      </div>
+      <span
+        style={{
+          fontSize: '0.85rem',
+          fontWeight: 700,
+          fontFamily: 'var(--font-mono)',
+          color,
+          flexShrink: 0,
+          minWidth: '2.75rem',
+          textAlign: 'right',
+        }}
+      >
+        {safeScore}/10
+      </span>
     </div>
-    <span style={{ fontSize: '0.875rem', fontWeight: 700, color: score >= 8 ? '#34d399' : score >= 6 ? '#a78bfa' : score >= 4 ? '#fbbf24' : '#f87171', flexShrink: 0, minWidth: '2.5rem', textAlign: 'right' }}>{score}/10</span>
-  </div>
-);
+  );
+};
+
+const buildMarkdownReport = ({ topic, level, avgScore, evaluations }) => {
+  const lines = [
+    `# System Design Interview Report: ${topic}`,
+    '',
+    `- **Level:** ${level}`,
+    `- **Questions Completed:** ${evaluations.length}`,
+    `- **Average Score:** ${avgScore}/10`,
+    `- **Date:** ${new Date().toISOString().slice(0, 10)}`,
+    '',
+    '---',
+    '',
+  ];
+
+  evaluations.forEach((ev, idx) => {
+    lines.push(`## Question ${idx + 1}: ${ev.question || 'Untitled question'}`);
+    const meta = [];
+    if (ev.questionType) meta.push(`Type: ${ev.questionType}`);
+    if (ev.difficulty) meta.push(`Difficulty: ${ev.difficulty}`);
+    meta.push(`Score: ${clampScore(ev.score)}/10 (${ev.grade || 'Graded'})`);
+    lines.push(`*${meta.join(' · ')}*`);
+    lines.push('');
+
+    if (ev.userAnswer) {
+      lines.push('### Your Answer', '', ev.userAnswer, '');
+    }
+    if (ev.feedback) {
+      lines.push('### Feedback', '', ev.feedback, '');
+    }
+    if (Array.isArray(ev.strengths) && ev.strengths.length > 0) {
+      lines.push('### Strengths', '');
+      ev.strengths.forEach((s) => lines.push(`- ${s}`));
+      lines.push('');
+    }
+    if (Array.isArray(ev.improvements) && ev.improvements.length > 0) {
+      lines.push('### Areas to Improve', '');
+      ev.improvements.forEach((imp) => lines.push(`- ${imp}`));
+      lines.push('');
+    }
+    if (Array.isArray(ev.keyPoints) && ev.keyPoints.length > 0) {
+      lines.push('### Key Points', '');
+      ev.keyPoints.forEach((kp) => lines.push(`- ${kp}`));
+      lines.push('');
+    }
+    if (ev.modelAnswer) {
+      lines.push('### Model Answer', '', ev.modelAnswer, '');
+    }
+    lines.push('---', '');
+  });
+
+  return lines.join('\n');
+};
 
 export default function InterviewMode() {
+  const toast = useToast();
   const [phase, setPhase] = useState('setup'); // setup | interview | complete
   const [topic, setTopic] = useState('');
   const [level, setLevel] = useState('');
+  const [totalQ, setTotalQ] = useState(5);
+  const [askFollowUps, setAskFollowUps] = useState(false);
   const [questionNum, setQuestionNum] = useState(0);
-  const [totalQ] = useState(5);
   const [currentQuestion, setCurrentQuestion] = useState(null);
   const [answer, setAnswer] = useState('');
   const [evaluation, setEvaluation] = useState(null);
@@ -55,127 +181,411 @@ export default function InterviewMode() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [showHints, setShowHints] = useState(false);
+  const [showKeyPoints, setShowKeyPoints] = useState(false);
   const [showModelAnswer, setShowModelAnswer] = useState(false);
-  const answerRef = useRef(null);
+  const [expandedCards, setExpandedCards] = useState({});
 
-  const avgScore = evaluations.length ? Math.round(evaluations.reduce((s, e) => s + e.score, 0) / evaluations.length * 10) / 10 : 0;
+  const answerRef = useRef(null);
+  const focusTimerRef = useRef(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+    };
+  }, []);
+
+  const validScores = evaluations.map((ev) => clampScore(ev.score));
+  const avgScore = validScores.length
+    ? Math.round((validScores.reduce((sum, s) => sum + s, 0) / validScores.length) * 10) / 10
+    : 0;
+
+  const scheduleFocusAnswer = () => {
+    if (focusTimerRef.current) clearTimeout(focusTimerRef.current);
+    focusTimerRef.current = setTimeout(() => {
+      answerRef.current?.focus();
+    }, 80);
+  };
+
+  const resetQuestionToggles = () => {
+    setShowHints(false);
+    setShowKeyPoints(false);
+    setShowModelAnswer(false);
+  };
 
   const startInterview = async () => {
-    if (!topic || !level) return;
-    setLoading(true); setError('');
+    if (!topic || !level || loading) return;
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    setError('');
     try {
-      const { data } = await apiClient.post('/interview/question', { topic, level, previousQuestions: [] });
-      setCurrentQuestion(data.data);
+      const { data } = await apiClient.post('/interview/question', {
+        topic,
+        level,
+        previousQuestions: [],
+      });
+      if (seq !== requestSeqRef.current) return;
+
+      const nextQ = data?.data;
+      if (!nextQ || !nextQ.question) {
+        throw new Error('Received an incomplete question from the server. Please try again.');
+      }
+
+      setCurrentQuestion(nextQ);
       setQuestionNum(1);
-      setPhase('interview');
+      setAnswer('');
       setEvaluation(null);
       setEvaluations([]);
-      setPreviousQuestions([data.data.question]);
-    } catch { setError('Failed to load question. Try again.'); }
-    finally { setLoading(false); }
+      setPreviousQuestions([nextQ.question]);
+      setExpandedCards({});
+      resetQuestionToggles();
+      setPhase('interview');
+      scheduleFocusAnswer();
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setError(err?.message || 'Failed to load question. Please try again.');
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
   };
 
   const submitAnswer = async () => {
-    if (!answer.trim() || loading) return;
-    setLoading(true); setError('');
+    const trimmed = answer.trim();
+    if (!trimmed || loading || !currentQuestion) return;
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    setError('');
     try {
       const { data } = await apiClient.post('/interview/evaluate', {
-        topic, level,
+        topic,
+        level,
         question: currentQuestion.question,
-        answer,
+        answer: trimmed,
       });
-      setEvaluation(data.data);
-      setEvaluations(prev => [...prev, { ...data.data, question: currentQuestion.question }]);
-    } catch { setError('Evaluation failed. Try again.'); }
-    finally { setLoading(false); }
+      if (seq !== requestSeqRef.current) return;
+
+      const evalData = data?.data;
+      if (!evalData) {
+        throw new Error('Evaluation returned an empty response. Please try again.');
+      }
+
+      const record = {
+        ...evalData,
+        id: `q-${questionNum}-${Date.now()}`,
+        question: currentQuestion.question,
+        questionType: currentQuestion.questionType,
+        difficulty: currentQuestion.difficulty,
+        keyPoints: Array.isArray(currentQuestion.keyPoints) ? currentQuestion.keyPoints : [],
+        userAnswer: trimmed,
+      };
+      setEvaluation(evalData);
+      setEvaluations((prev) => [...prev, record]);
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setError(err?.message || 'Evaluation failed. Please try again.');
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
   };
 
   const nextQuestion = async () => {
-    if (questionNum >= totalQ) { setPhase('complete'); return; }
-    setLoading(true); setError(''); setAnswer(''); setEvaluation(null); setShowHints(false); setShowModelAnswer(false);
+    if (loading) return;
+    if (questionNum >= totalQ) {
+      setError('');
+      setPhase('complete');
+      return;
+    }
+
+    const seq = ++requestSeqRef.current;
+    setLoading(true);
+    setError('');
     try {
-      const newPrev = [...previousQuestions];
-      if (evaluation?.followUpQuestion) {
-        setCurrentQuestion({ question: evaluation.followUpQuestion, questionType: 'follow-up', difficulty: level, hints: [], keyPoints: [] });
-        newPrev.push(evaluation.followUpQuestion);
+      const canUseFollowUp =
+        askFollowUps &&
+        typeof evaluation?.followUpQuestion === 'string' &&
+        evaluation.followUpQuestion.trim().length > 0 &&
+        !previousQuestions.includes(evaluation.followUpQuestion.trim());
+
+      let nextQ;
+      if (canUseFollowUp) {
+        nextQ = {
+          question: evaluation.followUpQuestion.trim(),
+          questionType: 'follow-up',
+          difficulty: level,
+          hints: [],
+          keyPoints: [],
+        };
       } else {
-        const { data } = await apiClient.post('/interview/question', { topic, level, previousQuestions: newPrev });
-        setCurrentQuestion(data.data);
-        newPrev.push(data.data.question);
+        const { data } = await apiClient.post('/interview/question', {
+          topic,
+          level,
+          previousQuestions,
+        });
+        if (seq !== requestSeqRef.current) return;
+        nextQ = data?.data;
+        if (!nextQ || !nextQ.question) {
+          throw new Error('Received an incomplete question from the server. Please try again.');
+        }
       }
-      setPreviousQuestions(newPrev);
-      setQuestionNum(n => n + 1);
-      setTimeout(() => answerRef.current?.focus(), 100);
-    } catch { setError('Failed to load next question.'); }
-    finally { setLoading(false); }
+
+      if (seq !== requestSeqRef.current) return;
+      // Only clear previous answer/evaluation once the next question succeeds.
+      setCurrentQuestion(nextQ);
+      setPreviousQuestions((prev) => [...prev, nextQ.question]);
+      setQuestionNum((n) => n + 1);
+      setAnswer('');
+      setEvaluation(null);
+      resetQuestionToggles();
+      scheduleFocusAnswer();
+    } catch (err) {
+      if (seq !== requestSeqRef.current) return;
+      setError(err?.message || 'Failed to load next question. Please try again.');
+    } finally {
+      if (seq === requestSeqRef.current) setLoading(false);
+    }
   };
 
   const restart = () => {
-    setPhase('setup'); setTopic(''); setLevel(''); setQuestionNum(0);
-    setCurrentQuestion(null); setAnswer(''); setEvaluation(null);
-    setEvaluations([]); setPreviousQuestions([]); setError('');
+    requestSeqRef.current += 1;
+    setLoading(false);
+    setPhase('setup');
+    setTopic('');
+    setLevel('');
+    setQuestionNum(0);
+    setCurrentQuestion(null);
+    setAnswer('');
+    setEvaluation(null);
+    setEvaluations([]);
+    setPreviousQuestions([]);
+    setExpandedCards({});
+    resetQuestionToggles();
+    setError('');
   };
 
+  const handleExportMarkdown = () => {
+    const md = buildMarkdownReport({ topic, level, avgScore, evaluations });
+    const filename = `${sanitizeFilename(`interview-${topic}-${level}`)}.md`;
+    downloadTextFile(md, filename, 'text/markdown');
+    toast.success('Interview report exported as Markdown.');
+  };
+
+  const toggleExpandedCard = (id) => {
+    setExpandedCards((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const hints = Array.isArray(currentQuestion?.hints) ? currentQuestion.hints : [];
+  const keyPoints = Array.isArray(currentQuestion?.keyPoints) ? currentQuestion.keyPoints : [];
+  const gradeCfg = evaluation ? GRADE_CONFIG[evaluation.grade] || GRADE_CONFIG.Good : null;
+  const GradeIcon = gradeCfg?.icon;
+
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-        <div style={{ width: 40, height: 40, background: 'rgba(251,191,36,0.1)', border: '1px solid rgba(251,191,36,0.2)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <GraduationCap size={18} color="#fbbf24" />
-        </div>
-        <div>
-          <h1 style={{ fontSize: '1.125rem', fontWeight: 700, color: 'white' }}>Interview Mode</h1>
-          <p style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>AI-powered technical interview practice with real-time evaluation</p>
-        </div>
-        {phase !== 'setup' && (
-          <button onClick={restart} className="btn-secondary" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.375rem 0.875rem' }}>
-            <RotateCcw size={12} /> Restart
-          </button>
-        )}
-      </div>
+    <div className="page" style={{ maxWidth: 1120, margin: '0 auto' }}>
+      <PageHeader
+        eyebrow="Practice"
+        icon={GraduationCap}
+        iconTone="yellow"
+        title="System Design Interview"
+        subtitle="Structured mock interview practice with rubric feedback."
+        actions={
+          phase !== 'setup' ? (
+            <button type="button" onClick={restart} className="btn-secondary" style={{ minHeight: 36 }}>
+              <RotateCcw size={14} aria-hidden="true" />
+              Restart
+            </button>
+          ) : null
+        }
+      />
 
       {/* ─── SETUP PHASE ─── */}
       {phase === 'setup' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
           {/* Topic */}
           <div className="section">
-            <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.875rem' }}>Select Topic</p>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: '0.5rem' }}>
-              {TOPICS.map(t => (
-                <button key={t.key} onClick={() => setTopic(t.key)}
-                  style={{ padding: '0.75rem', borderRadius: 10, border: `1px solid ${topic === t.key ? t.border : '#1e2136'}`, background: topic === t.key ? t.bg : '#0a0b14', color: topic === t.key ? t.color : 'var(--text-3)', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer', transition: 'all 0.15s', textAlign: 'center' }}>
-                  {t.label}
-                </button>
-              ))}
+            <p style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.875rem' }}>
+              Select Topic
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(150px, 1fr))', gap: '0.5rem' }}>
+              {TOPICS.map((t) => {
+                const selected = topic === t.key;
+                return (
+                  <button
+                    key={t.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setTopic(t.key)}
+                    style={{
+                      padding: '0.75rem 0.875rem',
+                      borderRadius: 'var(--radius-sm, 8px)',
+                      border: `1px solid ${selected ? t.border : 'var(--border)'}`,
+                      background: selected ? t.bg : 'var(--bg-surface)',
+                      color: selected ? t.color : 'var(--text-2)',
+                      fontSize: '0.84rem',
+                      fontWeight: selected ? 600 : 500,
+                      fontFamily: 'inherit',
+                      cursor: 'pointer',
+                      textAlign: 'center',
+                      minHeight: 44,
+                      transition: 'var(--transition-sm)',
+                    }}
+                  >
+                    {t.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
           {/* Level */}
           <div className="section">
-            <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.875rem' }}>Experience Level</p>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.625rem' }}>
-              {LEVELS.map(l => (
-                <button key={l.key} onClick={() => setLevel(l.key)}
-                  style={{ padding: '1rem', borderRadius: 10, border: `1px solid ${level === l.key ? 'rgba(124,58,237,0.4)' : '#1e2136'}`, background: level === l.key ? 'rgba(124,58,237,0.1)' : '#0a0b14', cursor: 'pointer', transition: 'all 0.15s', textAlign: 'center' }}>
-                  <p style={{ fontSize: '0.875rem', fontWeight: 700, color: level === l.key ? '#a78bfa' : '#94a3b8', marginBottom: '0.25rem' }}>{l.label}</p>
-                  <p style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>{l.desc}</p>
-                </button>
-              ))}
+            <p style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.875rem' }}>
+              Experience Level
+            </p>
+            <div className="grid-3" style={{ gap: '0.625rem' }}>
+              {LEVELS.map((l) => {
+                const selected = level === l.key;
+                return (
+                  <button
+                    key={l.key}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => setLevel(l.key)}
+                    style={{
+                      padding: '1rem',
+                      borderRadius: 'var(--radius-sm, 8px)',
+                      border: `1px solid ${selected ? l.border : 'var(--border)'}`,
+                      background: selected ? l.bg : 'var(--bg-surface)',
+                      cursor: 'pointer',
+                      textAlign: 'center',
+                      fontFamily: 'inherit',
+                      transition: 'var(--transition-sm)',
+                    }}
+                  >
+                    <p style={{ fontSize: '0.9rem', fontWeight: 700, color: selected ? l.color : 'var(--text-1)', marginBottom: '0.2rem' }}>
+                      {l.label}
+                    </p>
+                    <p style={{ fontSize: '0.76rem', color: 'var(--text-3)' }}>{l.desc}</p>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {error && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'rgba(239,68,68,0.07)', border: '1px solid rgba(239,68,68,0.18)', borderRadius: 10, padding: '0.75rem 1rem', color: '#f87171', fontSize: '0.8rem' }}>
-              <AlertCircle size={13} /> {error}
-            </div>
-          )}
+          {/* Session settings */}
+          <div className="section">
+            <p style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.875rem' }}>
+              Session Settings
+            </p>
+            <div className="grid-2" style={{ gap: '1rem', alignItems: 'center' }}>
+              <div>
+                <p style={{ fontSize: '0.82rem', fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.45rem' }}>
+                  Question Count
+                </p>
+                <div style={{ display: 'flex', gap: '0.5rem' }} role="group" aria-label="Number of interview questions">
+                  {QUESTION_COUNTS.map((count) => {
+                    const selected = totalQ === count;
+                    return (
+                      <button
+                        key={count}
+                        type="button"
+                        aria-pressed={selected}
+                        className={`chip${selected ? ' active' : ''}`}
+                        onClick={() => setTotalQ(count)}
+                        style={{
+                          minHeight: 38,
+                          padding: '0 1rem',
+                          fontSize: '0.82rem',
+                          fontWeight: 600,
+                        }}
+                      >
+                        {count} questions
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-          <button onClick={startInterview} disabled={loading || !topic || !level} className="btn-primary"
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.875rem' }}>
-            {loading
-              ? <><div style={{ width: 16, height: 16, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />Loading question...</>
-              : <><GraduationCap size={15} />Start {totalQ}-Question Interview<ChevronRight size={15} /></>}
-            <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '1rem',
+                  padding: '0.75rem 1rem',
+                  borderRadius: 'var(--radius-sm, 8px)',
+                  background: 'var(--bg-muted)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div>
+                  <p id="followup-toggle-label" style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-1)' }}>
+                    Ask follow-up questions
+                  </p>
+                  <p style={{ fontSize: '0.74rem', color: 'var(--text-3)', marginTop: '0.1rem' }}>
+                    {askFollowUps
+                      ? 'Probes deeper on your previous answer.'
+                      : 'Generates fresh questions with hints and key points.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={askFollowUps}
+                  aria-labelledby="followup-toggle-label"
+                  onClick={() => setAskFollowUps((prev) => !prev)}
+                  style={{
+                    width: 44,
+                    height: 24,
+                    borderRadius: 99,
+                    border: `1px solid ${askFollowUps ? 'var(--accent)' : 'var(--border-hi)'}`,
+                    background: askFollowUps ? 'var(--accent)' : 'var(--bg-surface)',
+                    padding: 2,
+                    cursor: 'pointer',
+                    flexShrink: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: askFollowUps ? 'flex-end' : 'flex-start',
+                    transition: 'var(--transition-sm)',
+                  }}
+                >
+                  <span
+                    style={{
+                      width: 18,
+                      height: 18,
+                      borderRadius: '50%',
+                      background: askFollowUps ? '#ffffff' : 'var(--text-3)',
+                      display: 'block',
+                    }}
+                  />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <ErrorMessage
+            message={error}
+            onRetry={topic && level ? startInterview : undefined}
+            onDismiss={() => setError('')}
+          />
+
+          <button
+            type="button"
+            onClick={startInterview}
+            disabled={loading || !topic || !level}
+            className="btn-primary"
+            style={{ width: '100%', minHeight: 46, fontSize: '0.9rem' }}
+          >
+            {loading ? (
+              <>
+                <span className="spinner spinner-sm" aria-hidden="true" />
+                Loading question...
+              </>
+            ) : (
+              <>
+                <GraduationCap size={16} aria-hidden="true" />
+                Start {totalQ}-Question Interview
+                <ChevronRight size={16} aria-hidden="true" />
+              </>
+            )}
           </button>
         </div>
       )}
@@ -184,105 +594,270 @@ export default function InterviewMode() {
       {phase === 'interview' && currentQuestion && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
           {/* Progress */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-            <div style={{ flex: 1, height: 4, background: '#1e2136', borderRadius: 99, overflow: 'hidden' }}>
-              <div style={{ height: '100%', width: `${(questionNum / totalQ) * 100}%`, background: 'linear-gradient(90deg, #7c3aed, #2563eb)', borderRadius: 99, transition: 'width 0.4s ease' }} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <div
+              role="progressbar"
+              aria-label="Interview progress"
+              aria-valuenow={questionNum}
+              aria-valuemin={0}
+              aria-valuemax={totalQ}
+              className="progress"
+              style={{ flex: 1, minWidth: 120 }}
+            >
+              <div
+                className="progress-bar"
+                style={{ width: `${Math.min(100, (questionNum / totalQ) * 100)}%` }}
+              />
             </div>
-            <span style={{ fontSize: '0.75rem', color: 'var(--text-3)', fontWeight: 600, flexShrink: 0 }}>Q{questionNum}/{totalQ}</span>
-            <span style={{ fontSize: '0.65rem', background: 'rgba(167,139,250,0.1)', border: '1px solid rgba(167,139,250,0.2)', color: '#a78bfa', padding: '2px 8px', borderRadius: 99, fontWeight: 700, flexShrink: 0 }}>{topic}</span>
-            <span style={{ fontSize: '0.65rem', background: '#151728', border: '1px solid #1e2136', color: '#64748b', padding: '2px 8px', borderRadius: 99, fontWeight: 600, flexShrink: 0 }}>{level}</span>
+            <span style={{ fontSize: '0.78rem', color: 'var(--text-2)', fontWeight: 700, fontFamily: 'var(--font-mono)', flexShrink: 0 }}>
+              Q{questionNum}/{totalQ}
+            </span>
+            <span className="badge" style={{ background: 'var(--accent-soft)', borderColor: 'var(--accent-border)', color: 'var(--accent)', flexShrink: 0 }}>
+              {topic}
+            </span>
+            <span className="badge" style={{ background: 'var(--bg-muted)', borderColor: 'var(--border)', color: 'var(--text-2)', flexShrink: 0 }}>
+              {level}
+            </span>
           </div>
 
           {/* Question card */}
-          <div style={{ background: '#0f1120', border: '1px solid #2a2d46', borderRadius: 14, padding: '1.5rem' }}>
-            {currentQuestion.questionType && (
-              <span style={{ fontSize: '0.6rem', fontWeight: 700, color: '#a78bfa', textTransform: 'uppercase', letterSpacing: '0.08em', display: 'block', marginBottom: '0.75rem' }}>{currentQuestion.questionType}</span>
-            )}
-            <p style={{ fontSize: '1rem', fontWeight: 600, color: 'white', lineHeight: 1.6, marginBottom: currentQuestion.hints?.length ? '1.25rem' : 0 }}>{currentQuestion.question}</p>
+          <div className="section">
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.75rem' }}>
+              {currentQuestion.questionType && (
+                <span className="badge" style={{ color: 'var(--accent)', background: 'var(--accent-soft)', borderColor: 'var(--accent-border)', textTransform: 'uppercase' }}>
+                  {currentQuestion.questionType}
+                </span>
+              )}
+              {currentQuestion.difficulty && (
+                <span className="badge" style={{ color: 'var(--yellow)', background: 'var(--yellow-soft)', borderColor: 'color-mix(in srgb, var(--yellow) 30%, transparent)' }}>
+                  Difficulty: {currentQuestion.difficulty}
+                </span>
+              )}
+            </div>
 
-            {currentQuestion.hints?.length > 0 && (
-              <div>
-                <button onClick={() => setShowHints(o => !o)}
-                  style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.375rem 0.75rem', background: 'rgba(251,191,36,0.08)', border: '1px solid rgba(251,191,36,0.2)', borderRadius: 8, color: '#fbbf24', fontSize: '0.7rem', fontWeight: 600, cursor: 'pointer' }}>
-                  <Lightbulb size={12} /> {showHints ? 'Hide hints' : 'Show hints'}
-                </button>
-                {showHints && (
-                  <div style={{ marginTop: '0.75rem', display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                    {currentQuestion.hints.map((h, i) => (
-                      <div key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-                        <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#fbbf24', flexShrink: 0, marginTop: 1 }}>💡</span>
-                        <span style={{ fontSize: '0.8rem', color: '#94a3b8' }}>{h}</span>
-                      </div>
-                    ))}
+            <p style={{ fontSize: '1.05rem', fontWeight: 600, color: 'var(--text-1)', lineHeight: 1.6 }}>
+              {currentQuestion.question}
+            </p>
+
+            {(hints.length > 0 || keyPoints.length > 0) && (
+              <div style={{ marginTop: '1.125rem', display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+                <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+                  {hints.length > 0 && (
+                    <button
+                      type="button"
+                      className={`chip${showHints ? ' active' : ''}`}
+                      aria-expanded={showHints}
+                      onClick={() => setShowHints((prev) => !prev)}
+                      style={{
+                        minHeight: 34,
+                        gap: '0.35rem',
+                        color: showHints ? 'var(--yellow)' : 'var(--text-2)',
+                        background: showHints ? 'var(--yellow-soft)' : 'var(--bg-surface)',
+                        borderColor: showHints ? 'color-mix(in srgb, var(--yellow) 35%, transparent)' : 'var(--border)',
+                      }}
+                    >
+                      <Lightbulb size={13} aria-hidden="true" />
+                      {showHints ? 'Hide hints' : `Show hints (${hints.length})`}
+                    </button>
+                  )}
+                  {keyPoints.length > 0 && (
+                    <button
+                      type="button"
+                      className={`chip${showKeyPoints ? ' active' : ''}`}
+                      aria-expanded={showKeyPoints}
+                      onClick={() => setShowKeyPoints((prev) => !prev)}
+                      style={{
+                        minHeight: 34,
+                        gap: '0.35rem',
+                        color: showKeyPoints ? 'var(--blue)' : 'var(--text-2)',
+                        background: showKeyPoints ? 'var(--blue-soft)' : 'var(--bg-surface)',
+                        borderColor: showKeyPoints ? 'color-mix(in srgb, var(--blue) 35%, transparent)' : 'var(--border)',
+                      }}
+                    >
+                      <ListChecks size={13} aria-hidden="true" />
+                      {showKeyPoints ? 'Hide key points' : `Show key points (${keyPoints.length})`}
+                    </button>
+                  )}
+                </div>
+
+                {showHints && hints.length > 0 && (
+                  <div
+                    style={{
+                      background: 'var(--yellow-soft)',
+                      border: '1px solid color-mix(in srgb, var(--yellow) 28%, transparent)',
+                      borderRadius: 'var(--radius-sm, 8px)',
+                      padding: '0.875rem 1rem',
+                    }}
+                  >
+                    <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--yellow)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.45rem' }}>
+                      Hints
+                    </p>
+                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
+                      {hints.map((h, i) => (
+                        <li key={`hint-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                          <Lightbulb size={13} style={{ color: 'var(--yellow)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                          <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{h}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+
+                {showKeyPoints && keyPoints.length > 0 && (
+                  <div
+                    style={{
+                      background: 'var(--blue-soft)',
+                      border: '1px solid color-mix(in srgb, var(--blue) 28%, transparent)',
+                      borderRadius: 'var(--radius-sm, 8px)',
+                      padding: '0.875rem 1rem',
+                    }}
+                  >
+                    <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--blue)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.45rem' }}>
+                      Key Points to Cover
+                    </p>
+                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.4rem', listStyle: 'none', padding: 0, margin: 0 }}>
+                      {keyPoints.map((kp, i) => (
+                        <li key={`kp-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                          <Target size={13} style={{ color: 'var(--blue)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                          <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{kp}</span>
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                 )}
               </div>
             )}
           </div>
 
-          {/* Answer area (only if not yet evaluated) */}
+          {/* Answer area (before evaluation) */}
           {!evaluation && (
-            <>
-              <textarea ref={answerRef} value={answer} onChange={e => setAnswer(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submitAnswer(); }}
-                placeholder="Type your answer here... (Ctrl+Enter to submit)"
-                rows={8}
-                style={{ width: '100%', background: '#0f1120', border: '1px solid #1e2136', borderRadius: 12, padding: '1rem', color: '#e2e8f0', fontSize: '0.875rem', fontFamily: 'inherit', resize: 'vertical', outline: 'none', lineHeight: 1.65, transition: 'border-color 0.15s' }}
-                onFocus={e => e.target.style.borderColor = '#4c1d95'}
-                onBlur={e => e.target.style.borderColor = '#1e2136'} />
-
-              {error && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'rgba(239,68,68,0.07)', border: '1px solid rgba(239,68,68,0.18)', borderRadius: 10, padding: '0.625rem 0.875rem', color: '#f87171', fontSize: '0.8rem' }}>
-                  <AlertCircle size={13} /> {error}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem' }}>
+              <div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '0.35rem' }}>
+                  <label htmlFor="interview-answer" style={{ fontSize: '0.76rem', fontWeight: 600, color: 'var(--text-2)' }}>
+                    Your Answer
+                  </label>
+                  <span
+                    style={{
+                      fontSize: '0.72rem',
+                      fontFamily: 'var(--font-mono)',
+                      color:
+                        answer.length >= MAX_ANSWER_LENGTH
+                          ? 'var(--red)'
+                          : answer.length >= 4500
+                            ? 'var(--yellow)'
+                            : 'var(--text-3)',
+                    }}
+                  >
+                    {answer.length.toLocaleString()} / {MAX_ANSWER_LENGTH.toLocaleString()}
+                  </span>
                 </div>
-              )}
+                <textarea
+                  ref={answerRef}
+                  id="interview-answer"
+                  className="input"
+                  value={answer}
+                  maxLength={MAX_ANSWER_LENGTH}
+                  onChange={(e) => setAnswer(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault();
+                      submitAnswer();
+                    }
+                  }}
+                  placeholder="Outline your approach, trade-offs, bottlenecks, and edge cases... (Ctrl/Cmd+Enter to submit)"
+                  rows={8}
+                  style={{ minHeight: 180, lineHeight: 1.65 }}
+                />
+              </div>
 
-              <button onClick={submitAnswer} disabled={loading || !answer.trim()} className="btn-primary"
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem' }}>
-                {loading
-                  ? <><div style={{ width: 15, height: 15, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />Evaluating...</>
-                  : <><Send size={14} />Submit Answer</>}
+              <ErrorMessage
+                message={error}
+                onRetry={answer.trim() ? submitAnswer : undefined}
+                onDismiss={() => setError('')}
+              />
+
+              <button
+                type="button"
+                onClick={submitAnswer}
+                disabled={loading || !answer.trim()}
+                className="btn-primary"
+                style={{ width: '100%', minHeight: 44 }}
+              >
+                {loading ? (
+                  <>
+                    <span className="spinner spinner-sm" aria-hidden="true" />
+                    Evaluating answer...
+                  </>
+                ) : (
+                  <>
+                    <Send size={15} aria-hidden="true" />
+                    Submit Answer
+                  </>
+                )}
               </button>
-            </>
+            </div>
           )}
 
           {/* Evaluation result */}
           {evaluation && (
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
-              {/* Score banner */}
-              <div style={{ background: '#0f1120', border: '1px solid #2a2d46', borderRadius: 14, padding: '1.25rem' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.875rem' }}>
-                  {(() => { const cfg = GRADE_CONFIG[evaluation.grade] || GRADE_CONFIG['Good']; const Icon = cfg.icon; return <><Icon size={20} color={cfg.color} /><span style={{ fontSize: '1rem', fontWeight: 700, color: cfg.color }}>{evaluation.grade}</span></>; })()}
+              <div className="section">
+                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', marginBottom: '0.875rem' }}>
+                  {GradeIcon && <GradeIcon size={20} style={{ color: gradeCfg.color }} aria-hidden="true" />}
+                  <span style={{ fontSize: '1rem', fontWeight: 700, color: gradeCfg?.color }}>
+                    {evaluation.grade || 'Evaluated'}
+                  </span>
                 </div>
-                <ScoreBar score={evaluation.score} />
-                <p style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '0.75rem', lineHeight: 1.6 }}>{evaluation.feedback}</p>
+                <ScoreBar score={evaluation.score} label="Question score" />
+                {evaluation.feedback && (
+                  <p style={{ fontSize: '0.86rem', color: 'var(--text-2)', marginTop: '0.875rem', lineHeight: 1.65 }}>
+                    {evaluation.feedback}
+                  </p>
+                )}
               </div>
 
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.875rem' }}>
-                {/* Strengths */}
-                {evaluation.strengths?.length > 0 && (
-                  <div style={{ background: 'rgba(52,211,153,0.05)', border: '1px solid rgba(52,211,153,0.15)', borderRadius: 12, padding: '1rem' }}>
-                    <p style={{ fontSize: '0.625rem', fontWeight: 700, color: '#34d399', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.75rem' }}>Strengths</p>
-                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              <div className="grid-2" style={{ gap: '0.875rem' }}>
+                {Array.isArray(evaluation.strengths) && evaluation.strengths.length > 0 && (
+                  <div
+                    style={{
+                      background: 'var(--green-soft)',
+                      border: '1px solid color-mix(in srgb, var(--green) 28%, transparent)',
+                      borderRadius: 'var(--radius, 12px)',
+                      padding: '1rem',
+                    }}
+                  >
+                    <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--green)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.625rem' }}>
+                      Strengths
+                    </p>
+                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
                       {evaluation.strengths.map((s, i) => (
-                        <li key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-                          <CheckCircle size={13} color="#34d399" style={{ flexShrink: 0, marginTop: 1 }} />
-                          <span style={{ fontSize: '0.775rem', color: '#94a3b8', lineHeight: 1.5 }}>{s}</span>
+                        <li key={`str-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                          <CheckCircle size={13} style={{ color: 'var(--green)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                          <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{s}</span>
                         </li>
                       ))}
                     </ul>
                   </div>
                 )}
 
-                {/* Improvements */}
-                {evaluation.improvements?.length > 0 && (
-                  <div style={{ background: 'rgba(251,191,36,0.05)', border: '1px solid rgba(251,191,36,0.15)', borderRadius: 12, padding: '1rem' }}>
-                    <p style={{ fontSize: '0.625rem', fontWeight: 700, color: '#fbbf24', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.75rem' }}>Improve On</p>
-                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                      {evaluation.improvements.map((s, i) => (
-                        <li key={i} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
-                          <AlertCircle size={13} color="#fbbf24" style={{ flexShrink: 0, marginTop: 1 }} />
-                          <span style={{ fontSize: '0.775rem', color: '#94a3b8', lineHeight: 1.5 }}>{s}</span>
+                {Array.isArray(evaluation.improvements) && evaluation.improvements.length > 0 && (
+                  <div
+                    style={{
+                      background: 'var(--yellow-soft)',
+                      border: '1px solid color-mix(in srgb, var(--yellow) 28%, transparent)',
+                      borderRadius: 'var(--radius, 12px)',
+                      padding: '1rem',
+                    }}
+                  >
+                    <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--yellow)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.625rem' }}>
+                      Improve On
+                    </p>
+                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem', listStyle: 'none', padding: 0, margin: 0 }}>
+                      {evaluation.improvements.map((imp, i) => (
+                        <li key={`imp-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                          <AlertCircle size={13} style={{ color: 'var(--yellow)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                          <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{imp}</span>
                         </li>
                       ))}
                     </ul>
@@ -290,30 +865,98 @@ export default function InterviewMode() {
                 )}
               </div>
 
-              {/* Model Answer */}
+              {keyPoints.length > 0 && (
+                <div className="section" style={{ padding: '1rem 1.25rem' }}>
+                  <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--blue)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.5rem' }}>
+                    Expected Key Points
+                  </p>
+                  <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem', listStyle: 'none', padding: 0, margin: 0 }}>
+                    {keyPoints.map((kp, i) => (
+                      <li key={`ekp-${i}`} style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-start' }}>
+                        <Target size={13} style={{ color: 'var(--blue)', flexShrink: 0, marginTop: 3 }} aria-hidden="true" />
+                        <span style={{ fontSize: '0.82rem', color: 'var(--text-2)', lineHeight: 1.5 }}>{kp}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {evaluation.modelAnswer && (
-                <div style={{ background: '#0f1120', border: '1px solid #1e2136', borderRadius: 12, overflow: 'hidden' }}>
-                  <button onClick={() => setShowModelAnswer(o => !o)}
-                    style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '0.625rem', padding: '0.875rem 1.125rem', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
-                    <Target size={15} color="#a78bfa" />
-                    <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#e2e8f0', flex: 1 }}>Model Answer</span>
-                    <span style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>{showModelAnswer ? 'Hide' : 'Show'}</span>
+                <div className="card" style={{ overflow: 'hidden' }}>
+                  <button
+                    type="button"
+                    aria-expanded={showModelAnswer}
+                    aria-controls="model-answer-panel"
+                    onClick={() => setShowModelAnswer((prev) => !prev)}
+                    style={{
+                      width: '100%',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.625rem',
+                      padding: '0.875rem 1.125rem',
+                      background: 'transparent',
+                      border: 'none',
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                      fontFamily: 'inherit',
+                      color: 'var(--text-1)',
+                    }}
+                  >
+                    <Target size={15} style={{ color: 'var(--accent)' }} aria-hidden="true" />
+                    <span style={{ fontSize: '0.875rem', fontWeight: 600, flex: 1 }}>Model Answer</span>
+                    <span style={{ fontSize: '0.76rem', color: 'var(--text-3)' }}>
+                      {showModelAnswer ? 'Hide' : 'Show'}
+                    </span>
+                    {showModelAnswer ? (
+                      <ChevronUp size={15} style={{ color: 'var(--text-3)' }} aria-hidden="true" />
+                    ) : (
+                      <ChevronDown size={15} style={{ color: 'var(--text-3)' }} aria-hidden="true" />
+                    )}
                   </button>
                   {showModelAnswer && (
-                    <div style={{ padding: '0 1.125rem 1rem', borderTop: '1px solid #1a1d30' }}>
-                      <p style={{ fontSize: '0.8rem', color: '#94a3b8', lineHeight: 1.7, paddingTop: '0.875rem', whiteSpace: 'pre-wrap' }}>{evaluation.modelAnswer}</p>
+                    <div
+                      id="model-answer-panel"
+                      style={{
+                        padding: '1rem 1.125rem',
+                        borderTop: '1px solid var(--border)',
+                        background: 'var(--bg-surface)',
+                      }}
+                    >
+                      <SafeMarkdown content={evaluation.modelAnswer} />
                     </div>
                   )}
                 </div>
               )}
 
-              <button onClick={nextQuestion} disabled={loading} className="btn-primary"
-                style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem' }}>
-                {loading
-                  ? <><div style={{ width: 15, height: 15, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />Loading...</>
-                  : questionNum >= totalQ
-                    ? <><Trophy size={14} />View Final Results</>
-                    : <><ChevronRight size={14} />Next Question ({questionNum + 1}/{totalQ})</>}
+              <ErrorMessage
+                message={error}
+                onRetry={nextQuestion}
+                onDismiss={() => setError('')}
+              />
+
+              <button
+                type="button"
+                onClick={nextQuestion}
+                disabled={loading}
+                className="btn-primary"
+                style={{ width: '100%', minHeight: 44 }}
+              >
+                {loading ? (
+                  <>
+                    <span className="spinner spinner-sm" aria-hidden="true" />
+                    Loading next question...
+                  </>
+                ) : questionNum >= totalQ ? (
+                  <>
+                    <Trophy size={15} aria-hidden="true" />
+                    View Final Results
+                  </>
+                ) : (
+                  <>
+                    <ChevronRight size={15} aria-hidden="true" />
+                    Next Question ({questionNum + 1}/{totalQ})
+                  </>
+                )}
               </button>
             </div>
           )}
@@ -323,40 +966,259 @@ export default function InterviewMode() {
       {/* ─── COMPLETE PHASE ─── */}
       {phase === 'complete' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {/* Final score */}
-          <div style={{ background: 'linear-gradient(135deg, rgba(124,58,237,0.15), rgba(37,99,235,0.1))', border: '1px solid rgba(124,58,237,0.3)', borderRadius: 16, padding: '2rem', textAlign: 'center' }}>
-            <div style={{ width: 64, height: 64, background: 'rgba(251,191,36,0.12)', border: '1px solid rgba(251,191,36,0.25)', borderRadius: 18, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem' }}>
-              <Trophy size={28} color="#fbbf24" />
+          <div
+            className="section"
+            style={{
+              textAlign: 'center',
+              padding: '2rem 1.5rem',
+              background: 'var(--bg-surface)',
+              borderColor: 'var(--accent-border)',
+            }}
+          >
+            <div
+              style={{
+                width: 56,
+                height: 56,
+                background: 'var(--yellow-soft)',
+                border: '1px solid color-mix(in srgb, var(--yellow) 32%, transparent)',
+                borderRadius: 'var(--radius, 12px)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                margin: '0 auto 0.875rem',
+              }}
+              aria-hidden="true"
+            >
+              <Trophy size={26} style={{ color: 'var(--yellow)' }} />
             </div>
-            <p style={{ fontSize: '0.75rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.5rem' }}>Interview Complete</p>
-            <p style={{ fontSize: '2.5rem', fontWeight: 800, color: avgScore >= 8 ? '#34d399' : avgScore >= 6 ? '#a78bfa' : avgScore >= 4 ? '#fbbf24' : '#f87171', lineHeight: 1 }}>{avgScore}<span style={{ fontSize: '1rem', color: 'var(--text-3)', fontWeight: 600 }}>/10</span></p>
-            <p style={{ fontSize: '0.875rem', color: '#64748b', marginTop: '0.5rem' }}>Average across {evaluations.length} questions • {topic} • {level}</p>
+            <p style={{ fontSize: '0.72rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.4rem' }}>
+              Interview Complete
+            </p>
+            <p
+              style={{
+                fontSize: '2.5rem',
+                fontWeight: 800,
+                fontFamily: 'var(--font-display)',
+                color: getScoreColor(avgScore),
+                lineHeight: 1.05,
+              }}
+            >
+              {avgScore}
+              <span style={{ fontSize: '1rem', color: 'var(--text-3)', fontWeight: 600 }}>/10</span>
+            </p>
+            <p style={{ fontSize: '0.86rem', color: 'var(--text-2)', marginTop: '0.5rem' }}>
+              Average across {evaluations.length} question{evaluations.length === 1 ? '' : 's'} · {topic} · {level}
+            </p>
+
+            <div style={{ marginTop: '1.125rem', display: 'flex', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={handleExportMarkdown}
+                disabled={evaluations.length === 0}
+                style={{ minHeight: 38 }}
+              >
+                <Download size={14} aria-hidden="true" />
+                Export Markdown Report
+              </button>
+            </div>
           </div>
 
-          {/* Per-question breakdown */}
+          <ErrorMessage
+            message={error}
+            onRetry={topic && level ? startInterview : undefined}
+            onDismiss={() => setError('')}
+          />
+
+          {/* Expandable per-question breakdown */}
           <div className="section">
-            <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.875rem' }}>Question Breakdown</p>
+            <p style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.09em', marginBottom: '0.875rem' }}>
+              Question Breakdown
+            </p>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem' }}>
-              {evaluations.map((ev, i) => (
-                <div key={i} style={{ background: '#0a0b14', border: '1px solid #1e2136', borderRadius: 10, padding: '0.875rem 1rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem' }}>
-                    <span style={{ width: 22, height: 22, borderRadius: '50%', background: 'rgba(124,58,237,0.15)', border: '1px solid rgba(124,58,237,0.25)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', fontWeight: 700, color: '#a78bfa', flexShrink: 0, marginTop: 1 }}>Q{i + 1}</span>
-                    <div style={{ flex: 1, minWidth: 0 }}>
-                      <p style={{ fontSize: '0.8rem', color: '#e2e8f0', lineHeight: 1.5, marginBottom: '0.5rem' }}>{ev.question}</p>
-                      <ScoreBar score={ev.score} />
-                    </div>
+              {evaluations.map((ev, i) => {
+                const cardId = ev.id || `eval-${i}`;
+                const isExpanded = Boolean(expandedCards[cardId]);
+                const evGrade = GRADE_CONFIG[ev.grade] || GRADE_CONFIG.Good;
+                return (
+                  <div
+                    key={cardId}
+                    style={{
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 'var(--radius-sm, 8px)',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <button
+                      type="button"
+                      aria-expanded={isExpanded}
+                      aria-controls={`panel-${cardId}`}
+                      onClick={() => toggleExpandedCard(cardId)}
+                      style={{
+                        width: '100%',
+                        padding: '0.875rem 1rem',
+                        background: 'transparent',
+                        border: 'none',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: '0.75rem',
+                        textAlign: 'left',
+                        fontFamily: 'inherit',
+                      }}
+                    >
+                      <span
+                        className="badge"
+                        style={{
+                          background: 'var(--accent-soft)',
+                          borderColor: 'var(--accent-border)',
+                          color: 'var(--accent)',
+                          flexShrink: 0,
+                          marginTop: 2,
+                          fontFamily: 'var(--font-mono)',
+                        }}
+                      >
+                        Q{i + 1}
+                      </span>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.35rem' }}>
+                          <p style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', lineHeight: 1.45, flex: 1, minWidth: 180 }}>
+                            {ev.question}
+                          </p>
+                          {ev.grade && (
+                            <span className="badge" style={{ color: evGrade.color, background: evGrade.bg, borderColor: 'transparent', flexShrink: 0 }}>
+                              {ev.grade}
+                            </span>
+                          )}
+                        </div>
+                        <ScoreBar score={ev.score} label={`Question ${i + 1} score`} />
+                      </div>
+                      <span style={{ color: 'var(--text-3)', flexShrink: 0, marginTop: 2 }}>
+                        {isExpanded ? <ChevronUp size={16} aria-hidden="true" /> : <ChevronDown size={16} aria-hidden="true" />}
+                      </span>
+                    </button>
+
+                    {isExpanded && (
+                      <div
+                        id={`panel-${cardId}`}
+                        style={{
+                          padding: '1rem',
+                          borderTop: '1px solid var(--border-sub)',
+                          background: 'var(--bg-muted)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.875rem',
+                        }}
+                      >
+                        {ev.userAnswer && (
+                          <div>
+                            <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.3rem' }}>
+                              Your Answer
+                            </p>
+                            <p style={{ fontSize: '0.83rem', color: 'var(--text-2)', lineHeight: 1.6, whiteSpace: 'pre-wrap' }}>
+                              {ev.userAnswer}
+                            </p>
+                          </div>
+                        )}
+                        {ev.feedback && (
+                          <div>
+                            <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.3rem' }}>
+                              Feedback
+                            </p>
+                            <p style={{ fontSize: '0.83rem', color: 'var(--text-2)', lineHeight: 1.6 }}>
+                              {ev.feedback}
+                            </p>
+                          </div>
+                        )}
+                        <div className="grid-2" style={{ gap: '0.75rem' }}>
+                          {Array.isArray(ev.strengths) && ev.strengths.length > 0 && (
+                            <div>
+                              <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--green)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.3rem' }}>
+                                Strengths
+                              </p>
+                              <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                                {ev.strengths.map((s, idx) => (
+                                  <li key={`ev-${cardId}-s-${idx}`} style={{ fontSize: '0.8rem', color: 'var(--text-2)', lineHeight: 1.5 }}>
+                                    + {s}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                          {Array.isArray(ev.improvements) && ev.improvements.length > 0 && (
+                            <div>
+                              <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--yellow)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.3rem' }}>
+                                Improvements
+                              </p>
+                              <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '0.3rem' }}>
+                                {ev.improvements.map((imp, idx) => (
+                                  <li key={`ev-${cardId}-i-${idx}`} style={{ fontSize: '0.8rem', color: 'var(--text-2)', lineHeight: 1.5 }}>
+                                    - {imp}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          )}
+                        </div>
+                        {Array.isArray(ev.keyPoints) && ev.keyPoints.length > 0 && (
+                          <div>
+                            <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--blue)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.3rem' }}>
+                              Key Points
+                            </p>
+                            <ul style={{ listStyle: 'none', padding: 0, margin: 0, display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
+                              {ev.keyPoints.map((kp, idx) => (
+                                <li key={`ev-${cardId}-kp-${idx}`} style={{ fontSize: '0.8rem', color: 'var(--text-2)', lineHeight: 1.5 }}>
+                                  • {kp}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+                        {ev.modelAnswer && (
+                          <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm, 8px)', padding: '0.875rem' }}>
+                            <p style={{ fontSize: '0.68rem', fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.4rem' }}>
+                              Model Answer
+                            </p>
+                            <SafeMarkdown content={ev.modelAnswer} />
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: '0.75rem' }}>
-            <button onClick={startInterview} disabled={loading} className="btn-primary" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem' }}>
-              <RotateCcw size={14} /> Retry Same Topic
+          <div className="grid-2" style={{ gap: '0.75rem' }}>
+            <button
+              type="button"
+              onClick={startInterview}
+              disabled={loading}
+              className="btn-primary"
+              style={{ minHeight: 44 }}
+            >
+              {loading ? (
+                <>
+                  <span className="spinner spinner-sm" aria-hidden="true" />
+                  Starting retry...
+                </>
+              ) : (
+                <>
+                  <RotateCcw size={15} aria-hidden="true" />
+                  Retry Same Topic
+                </>
+              )}
             </button>
-            <button onClick={restart} className="btn-secondary" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem' }}>
-              <GraduationCap size={14} /> New Interview
+            <button
+              type="button"
+              onClick={restart}
+              className="btn-secondary"
+              style={{ minHeight: 44, justifyContent: 'center' }}
+            >
+              <GraduationCap size={15} aria-hidden="true" />
+              New Interview
             </button>
           </div>
         </div>

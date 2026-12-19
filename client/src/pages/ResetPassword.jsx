@@ -1,151 +1,385 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useRef, useEffect } from 'react';
 import { useNavigate, useParams, Link } from 'react-router-dom';
 import apiClient from '../api/apiClient';
 import { useToast } from '../context/ToastContext';
+import AuthShell from '../components/common/AuthShell';
+import {
+  getPasswordScore,
+  STRENGTH_LABELS,
+  STRENGTH_COLORS,
+} from '../utils/validation';
+import {
+  Lock,
+  Eye,
+  EyeOff,
+  AlertCircle,
+  CheckCircle2,
+  ArrowLeft,
+  ArrowRight,
+  Loader2,
+} from 'lucide-react';
 
-function pwScore(pw) {
-  let s = 0;
-  if (pw.length >= 8)          s++;
-  if (/[A-Z]/.test(pw))        s++;
-  if (/[0-9]/.test(pw))        s++;
-  if (/[^A-Za-z0-9]/.test(pw)) s++;
-  return s;
-}
+const labelStyle = {
+  display: 'block',
+  fontSize: '0.8125rem',
+  fontWeight: 600,
+  color: 'var(--text-2)',
+  marginBottom: '0.4rem',
+};
 
-const STRENGTH_LABELS = ['', 'Weak', 'Fair', 'Good', 'Strong'];
-const STRENGTH_COLORS = ['', '#f87171', '#fbbf24', '#60a5fa', '#34d399'];
+const inputIconStyle = {
+  position: 'absolute',
+  left: '0.75rem',
+  top: '50%',
+  transform: 'translateY(-50%)',
+  color: 'var(--text-4)',
+  pointerEvents: 'none',
+};
 
-const EyeIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/>
-  </svg>
-);
+const pwToggleStyle = {
+  position: 'absolute',
+  right: '0.5rem',
+  top: '50%',
+  transform: 'translateY(-50%)',
+  background: 'transparent',
+  border: 'none',
+  width: 30,
+  height: 30,
+  borderRadius: 'var(--radius-xs)',
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  color: 'var(--text-3)',
+  cursor: 'pointer',
+};
 
-const EyeOffIcon = () => (
-  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-    <path d="M17.94 17.94A10.07 10.07 0 0112 20c-7 0-11-8-11-8a18.45 18.45 0 015.06-5.94M9.9 4.24A9.12 9.12 0 0112 4c7 0 11 8 11 8a18.5 18.5 0 01-2.16 3.19m-6.72-1.07a3 3 0 11-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>
-  </svg>
-);
+const errorBannerStyle = {
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: '0.5rem',
+  background: 'var(--red-soft)',
+  border: '1px solid var(--red)',
+  borderRadius: 'var(--radius-sm)',
+  padding: '0.6875rem 0.875rem',
+  fontSize: '0.825rem',
+  lineHeight: 1.45,
+  color: 'var(--red)',
+};
 
 export default function ResetPassword() {
   const { token } = useParams();
+  const trimmedToken = (token || '').trim();
+
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPw, setShowPw] = useState(false);
+  const [showConfirmPw, setShowConfirmPw] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState(false);
-  const { toast } = useToast();
+
+  const redirectTimerRef = useRef(null);
+  const toast = useToast();
   const navigate = useNavigate();
 
-  const score = useMemo(() => pwScore(password), [password]);
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current) {
+        clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
+
+  const rawScore = useMemo(() => getPasswordScore(password), [password]);
+  const score = Math.max(0, Math.min(4, Number(rawScore) || 0));
+  const strengthLabel = STRENGTH_LABELS[score] || '';
+  const strengthColor = STRENGTH_COLORS[score] || 'var(--border-hi)';
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!trimmedToken) {
+      setError('This reset link is missing or invalid.');
+      return;
+    }
     if (password.length < 8) {
-      setError('Password must be at least 8 characters');
+      setError('Password must be at least 8 characters.');
       return;
     }
     if (password !== confirmPassword) {
-      setError('Passwords do not match');
+      setError('Passwords do not match.');
       return;
     }
 
     setLoading(true);
     setError('');
     try {
-      await apiClient.post('/auth/reset-password', { token, password });
+      await apiClient.post('/auth/reset-password', { token: trimmedToken, password });
       setSuccess(true);
-      toast.success('Password reset successfully!');
-      setTimeout(() => navigate('/login'), 3000);
+      toast.success('Password updated. Redirecting to sign in.');
+      redirectTimerRef.current = setTimeout(() => {
+        navigate('/login', { replace: true });
+      }, 3000);
     } catch (err) {
-      setError(err.response?.data?.message || 'Failed to reset password');
+      setError(err?.message || 'Failed to reset password. The link may have expired.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="auth-split-page" style={{ justifyContent: 'center' }}>
-      <div className="auth-right-panel" style={{ width: '100%', maxWidth: 480 }}>
-        <div className="auth-form-container" style={{ width: '100%' }}>
-          <div className="auth-form-header">
-            <h1 className="auth-form-title">Reset <span style={{ color: '#7c3aed' }}>Password</span></h1>
-            <p className="auth-form-subtitle">Choose a strong password to secure your account</p>
+    <AuthShell
+      title="Choose a new password."
+      subtitle="Set a new password with at least 8 characters to restore access to your workspace."
+      footer={
+        <Link
+          to="/login"
+          style={{
+            color: 'var(--accent)',
+            fontWeight: 600,
+            textDecoration: 'none',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '0.35rem',
+          }}
+        >
+          <ArrowLeft size={14} aria-hidden="true" />
+          <span>Back to sign in</span>
+        </Link>
+      }
+    >
+      {!trimmedToken ? (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '1.125rem' }}>
+          <div role="alert" style={errorBannerStyle}>
+            <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+            <span>This password reset link is missing or invalid. Please request a new one from sign in.</span>
           </div>
-
-          {success ? (
-            <div style={{ textAlign: 'center', padding: '2rem 0' }}>
-              <div style={{ width: 64, height: 64, background: 'rgba(52, 211, 153, 0.1)', border: '1px solid rgba(52, 211, 153, 0.2)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1.5rem' }}>
-                <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#34d399" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="20 6 9 17 4 12" />
-                </svg>
+          <Link
+            to="/login"
+            className="btn-primary"
+            style={{
+              textDecoration: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.45rem',
+              padding: '0.675rem 1rem',
+              fontSize: '0.875rem',
+              width: '100%',
+            }}
+          >
+            <span>Request a new reset link</span>
+            <ArrowRight size={15} aria-hidden="true" />
+          </Link>
+        </div>
+      ) : success ? (
+        <div style={{ padding: '0.5rem 0' }}>
+          <div
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: 'var(--radius-sm)',
+              background: 'var(--green-soft)',
+              border: '1px solid var(--green)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: '1.125rem',
+            }}
+          >
+            <CheckCircle2 size={21} style={{ color: 'var(--green)' }} aria-hidden="true" />
+          </div>
+          <h2
+            style={{
+              fontFamily: 'var(--font-display)',
+              fontSize: '1.5rem',
+              fontWeight: 500,
+              color: 'var(--text-1)',
+              marginBottom: '0.5rem',
+            }}
+          >
+            Password updated.
+          </h2>
+          <p
+            style={{
+              fontSize: '0.9rem',
+              color: 'var(--text-3)',
+              lineHeight: 1.6,
+              marginBottom: '1.5rem',
+            }}
+          >
+            Your password has been saved. Redirecting you to sign in…
+          </p>
+          <Link
+            to="/login"
+            className="btn-primary"
+            style={{
+              textDecoration: 'none',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.45rem',
+              padding: '0.675rem 1rem',
+              fontSize: '0.9rem',
+              width: '100%',
+            }}
+          >
+            <span>Continue to sign in</span>
+            <ArrowRight size={15} aria-hidden="true" />
+          </Link>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} noValidate style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+          {error && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+              <div role="alert" style={errorBannerStyle}>
+                <AlertCircle size={16} style={{ flexShrink: 0, marginTop: 1 }} aria-hidden="true" />
+                <span>{error}</span>
               </div>
-              <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: 'white', marginBottom: '0.5rem' }}>Success!</h2>
-              <p style={{ color: 'var(--text-3)', marginBottom: '1.5rem' }}>Your password has been updated. Redirecting to login...</p>
-              <Link to="/login" className="auth-footer-link">Go to Login manually</Link>
+              <Link
+                to="/login"
+                style={{
+                  fontSize: '0.8rem',
+                  fontWeight: 500,
+                  color: 'var(--accent)',
+                  textDecoration: 'none',
+                }}
+              >
+                Request a new reset link
+              </Link>
             </div>
-          ) : (
-            <form onSubmit={handleSubmit} className="auth-form">
-              {error && (
-                <div className="auth-error-banner" style={{ marginBottom: '1.5rem' }}>
-                  {error}
-                </div>
-              )}
+          )}
 
-              <div className="auth-field">
-                <label className="auth-label">New Password</label>
-                <div className="auth-input-wrap">
-                  <input
-                    type={showPw ? 'text' : 'password'}
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 8 characters"
-                    className="auth-input"
-                    style={{ paddingRight: '2.75rem' }}
-                    required
-                  />
-                  <button type="button" className="auth-pw-toggle" onClick={() => setShowPw(p => !p)}>
-                    {showPw ? <EyeOffIcon /> : <EyeIcon />}
-                  </button>
+          <div>
+            <label htmlFor="reset-password" style={labelStyle}>
+              New password
+            </label>
+            <div style={{ position: 'relative' }}>
+              <Lock size={15} style={inputIconStyle} aria-hidden="true" />
+              <input
+                id="reset-password"
+                type={showPw ? 'text' : 'password'}
+                value={password}
+                onChange={(e) => {
+                  setPassword(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder="Minimum 8 characters"
+                autoComplete="new-password"
+                className="input"
+                style={{
+                  width: '100%',
+                  paddingLeft: '2.35rem',
+                  paddingRight: '2.75rem',
+                }}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowPw((prev) => !prev)}
+                aria-label={showPw ? 'Hide new password' : 'Show new password'}
+                aria-pressed={showPw}
+                style={pwToggleStyle}
+              >
+                {showPw ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
+              </button>
+            </div>
+
+            {password.length > 0 && (
+              <div style={{ marginTop: '0.55rem' }} aria-live="polite">
+                <div style={{ display: 'flex', gap: '0.25rem' }}>
+                  {[1, 2, 3, 4].map((step) => (
+                    <span
+                      key={step}
+                      style={{
+                        flex: 1,
+                        height: 3,
+                        borderRadius: 99,
+                        background: step <= score ? strengthColor : 'var(--border)',
+                      }}
+                    />
+                  ))}
                 </div>
-                {password.length > 0 && (
-                  <div style={{ marginTop: '0.5rem' }}>
-                    <div className="auth-strength-bar">
-                      {[1,2,3,4].map(i => (
-                        <span key={i} style={{
-                          flex: 1, height: '3px', borderRadius: 99,
-                          background: i <= score ? STRENGTH_COLORS[score] : 'var(--border)',
-                          transition: 'background 0.3s ease',
-                        }} />
-                      ))}
-                    </div>
-                    <p style={{ fontSize: '0.68rem', marginTop: '0.2rem', color: STRENGTH_COLORS[score], fontWeight: 600 }}>
-                      {STRENGTH_LABELS[score]}
-                    </p>
-                  </div>
+                {strengthLabel && (
+                  <p
+                    style={{
+                      fontFamily: 'var(--font-mono)',
+                      fontSize: '0.6875rem',
+                      color: strengthColor,
+                      marginTop: '0.3rem',
+                    }}
+                  >
+                    Strength: {strengthLabel}
+                  </p>
                 )}
               </div>
+            )}
+          </div>
 
-              <div className="auth-field">
-                <label className="auth-label">Confirm New Password</label>
-                <input
-                  type={showPw ? 'text' : 'password'}
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Repeat new password"
-                  className="auth-input"
-                  required
-                />
-              </div>
-
-              <button type="submit" disabled={loading} className="auth-submit-btn">
-                {loading ? 'Updating...' : 'Reset Password'}
+          <div>
+            <label htmlFor="reset-confirm-password" style={labelStyle}>
+              Confirm new password
+            </label>
+            <div style={{ position: 'relative' }}>
+              <Lock size={15} style={inputIconStyle} aria-hidden="true" />
+              <input
+                id="reset-confirm-password"
+                type={showConfirmPw ? 'text' : 'password'}
+                value={confirmPassword}
+                onChange={(e) => {
+                  setConfirmPassword(e.target.value);
+                  if (error) setError('');
+                }}
+                placeholder="Repeat new password"
+                autoComplete="new-password"
+                className="input"
+                style={{
+                  width: '100%',
+                  paddingLeft: '2.35rem',
+                  paddingRight: '2.75rem',
+                }}
+                required
+              />
+              <button
+                type="button"
+                onClick={() => setShowConfirmPw((prev) => !prev)}
+                aria-label={showConfirmPw ? 'Hide confirm password' : 'Show confirm password'}
+                aria-pressed={showConfirmPw}
+                style={pwToggleStyle}
+              >
+                {showConfirmPw ? <EyeOff size={15} aria-hidden="true" /> : <Eye size={15} aria-hidden="true" />}
               </button>
-            </form>
-          )}
-        </div>
-      </div>
-    </div>
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={loading}
+            className="btn-primary"
+            style={{
+              marginTop: '0.25rem',
+              width: '100%',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '0.45rem',
+              padding: '0.7rem 1rem',
+              fontSize: '0.9rem',
+            }}
+          >
+            {loading ? (
+              <>
+                <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+                <span>Updating password…</span>
+              </>
+            ) : (
+              <>
+                <span>Reset password</span>
+                <ArrowRight size={15} aria-hidden="true" />
+              </>
+            )}
+          </button>
+        </form>
+      )}
+    </AuthShell>
   );
 }

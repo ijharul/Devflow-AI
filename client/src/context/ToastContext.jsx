@@ -1,37 +1,46 @@
-import { createContext, useContext, useState, useCallback } from 'react';
+import { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { CheckCircle, XCircle, AlertTriangle, Info, X } from 'lucide-react';
 
-const ToastCtx = createContext(null);
+const ToastContext = createContext(null);
+const MAX_TOASTS = 5;
 
 let uid = 0;
 
 const ICONS = {
   success: CheckCircle,
-  error:   XCircle,
+  error: XCircle,
   warning: AlertTriangle,
-  info:    Info,
+  info: Info,
 };
+
 const COLORS = {
-  success: '#10b981',
-  error:   '#ef4444',
-  warning: '#f59e0b',
-  info:    '#60a5fa',
+  success: 'var(--green)',
+  error: 'var(--red)',
+  warning: 'var(--yellow)',
+  info: 'var(--blue)',
 };
 
 function ToastItem({ toast, onRemove }) {
   const Icon = ICONS[toast.type] || Info;
   const color = COLORS[toast.type] || COLORS.info;
+  const role = toast.type === 'error' ? 'alert' : 'status';
 
   return (
-    <div className={`toast toast-${toast.type}`} role="alert">
-      <Icon size={16} color={color} style={{ flexShrink: 0, marginTop: 1 }} />
+    <div className={`toast toast-${toast.type}`} role={role}>
+      <Icon size={16} color={color} aria-hidden="true" style={{ flexShrink: 0, marginTop: 1 }} />
       <div className="toast-body">
         {toast.title && <p className="toast-title">{toast.title}</p>}
-        {toast.message && <p className={toast.title ? 'toast-msg' : 'toast-title'}>{toast.message}</p>}
+        {toast.message && (
+          <p className={toast.title ? 'toast-msg' : 'toast-title'}>{toast.message}</p>
+        )}
       </div>
-      <button onClick={() => onRemove(toast.id)}
-        style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '0 0 0 0.25rem', color: '#4a5270', flexShrink: 0, display: 'flex', alignItems: 'center' }}>
-        <X size={13} />
+      <button
+        type="button"
+        className="toast-close"
+        onClick={() => onRemove(toast.id)}
+        aria-label="Dismiss notification"
+      >
+        <X size={13} aria-hidden="true" />
       </button>
     </div>
   );
@@ -39,36 +48,82 @@ function ToastItem({ toast, onRemove }) {
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
+  const toastsRef = useRef([]);
+  const timersRef = useRef(new Map());
+
+  const clearTimer = useCallback((id) => {
+    const timerId = timersRef.current.get(id);
+    if (timerId !== undefined) {
+      clearTimeout(timerId);
+      timersRef.current.delete(id);
+    }
+  }, []);
 
   const remove = useCallback((id) => {
-    setToasts(prev => prev.filter(t => t.id !== id));
-  }, []);
+    clearTimer(id);
+    const next = toastsRef.current.filter((item) => item.id !== id);
+    toastsRef.current = next;
+    setToasts(next);
+  }, [clearTimer]);
 
   const add = useCallback((type, message, { title, duration = 4000 } = {}) => {
     const id = ++uid;
-    setToasts(prev => [...prev.slice(-4), { id, type, message, title }]);
-    if (duration > 0) setTimeout(() => remove(id), duration);
-  }, [remove]);
+    const nextList = [...toastsRef.current, { id, type, message, title }];
+    const overflow = nextList.length - MAX_TOASTS;
 
-  const toast = {
-    success: (msg, opts) => add('success', msg, opts),
-    error:   (msg, opts) => add('error', msg, opts),
-    warning: (msg, opts) => add('warning', msg, opts),
-    info:    (msg, opts) => add('info', msg, opts),
-  };
+    if (overflow > 0) {
+      for (const evicted of nextList.slice(0, overflow)) {
+        clearTimer(evicted.id);
+      }
+    }
+
+    const kept = overflow > 0 ? nextList.slice(overflow) : nextList;
+    toastsRef.current = kept;
+    setToasts(kept);
+
+    if (duration > 0) {
+      const timerId = setTimeout(() => {
+        remove(id);
+      }, duration);
+      timersRef.current.set(id, timerId);
+    }
+  }, [clearTimer, remove]);
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timerId of timers.values()) {
+        clearTimeout(timerId);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const toast = useMemo(
+    () => ({
+      success: (msg, opts) => add('success', msg, opts),
+      error: (msg, opts) => add('error', msg, opts),
+      warning: (msg, opts) => add('warning', msg, opts),
+      info: (msg, opts) => add('info', msg, opts),
+    }),
+    [add]
+  );
 
   return (
-    <ToastCtx.Provider value={toast}>
+    <ToastContext.Provider value={toast}>
       {children}
-      <div className="toast-container">
-        {toasts.map(t => <ToastItem key={t.id} toast={t} onRemove={remove} />)}
+      <div className="toast-container" aria-live="polite" aria-atomic="false">
+        {toasts.map((item) => (
+          <ToastItem key={item.id} toast={item} onRemove={remove} />
+        ))}
       </div>
-    </ToastCtx.Provider>
+    </ToastContext.Provider>
   );
 }
 
-export const useToast = () => {
-  const ctx = useContext(ToastCtx);
+// eslint-disable-next-line react-refresh/only-export-components
+export function useToast() {
+  const ctx = useContext(ToastContext);
   if (!ctx) throw new Error('useToast must be inside ToastProvider');
   return ctx;
-};
+}

@@ -1,235 +1,741 @@
-import { useState } from 'react';
+import { useState, useId } from 'react';
+import {
+  Bug,
+  CheckCircle,
+  Lightbulb,
+  Shield,
+  ChevronDown,
+  ChevronUp,
+  RotateCcw,
+  Edit3,
+} from 'lucide-react';
 import apiClient from '../api/apiClient';
-import { Bug, Send, AlertCircle, CheckCircle, Lightbulb, Code2, Shield, ChevronDown, ChevronUp, Copy, Check, RotateCcw } from 'lucide-react';
+import PageHeader from '../components/common/PageHeader';
+import CodeBlock from '../components/common/CodeBlock';
+import CopyButton from '../components/common/CopyButton';
+import ErrorMessage from '../components/common/ErrorMessage';
+import LoadingSpinner from '../components/common/LoadingSpinner';
+import { useToast } from '../context/ToastContext';
+
+const MAX_ERROR_LEN = 3000;
+const MAX_CODE_LEN = 8000;
+
+const LANGS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'Go', 'Rust', 'PHP', 'C++'];
+
+const EXT_BY_LANG = {
+  javascript: 'js',
+  typescript: 'ts',
+  python: 'py',
+  java: 'java',
+  go: 'go',
+  rust: 'rs',
+  php: 'php',
+  'c++': 'cpp',
+  cpp: 'cpp',
+};
 
 const EXAMPLE_ERRORS = [
-  { label: 'TypeError', error: "TypeError: Cannot read properties of undefined (reading 'map')", code: "const result = data.items.map(item => item.name);", lang: 'JavaScript' },
-  { label: 'CORS Error', error: "Access to XMLHttpRequest at 'http://localhost:5000/api' from origin 'http://localhost:3000' has been blocked by CORS policy", code: '', lang: 'JavaScript' },
-  { label: 'Python KeyError', error: "KeyError: 'user_id'", code: "user_id = request.json['user_id']\nprint(user_id)", lang: 'Python' },
-  { label: 'MongoError', error: "MongoServerError: E11000 duplicate key error collection: test.users index: email_1 dup key: { email: \"test@example.com\" }", code: '', lang: 'JavaScript' },
+  {
+    label: 'TypeError',
+    error: "TypeError: Cannot read properties of undefined (reading 'map')",
+    code: 'const result = data.items.map(item => item.name);',
+    lang: 'JavaScript',
+  },
+  {
+    label: 'CORS Error',
+    error: "Access to XMLHttpRequest at 'http://localhost:5000/api' from origin 'http://localhost:3000' has been blocked by CORS policy",
+    code: '',
+    lang: 'JavaScript',
+  },
+  {
+    label: 'Python KeyError',
+    error: "KeyError: 'user_id'",
+    code: "user_id = request.json['user_id']\nprint(user_id)",
+    lang: 'Python',
+  },
+  {
+    label: 'MongoError',
+    error: 'MongoServerError: E11000 duplicate key error collection: test.users index: email_1 dup key: { email: "test@example.com" }',
+    code: '',
+    lang: 'JavaScript',
+  },
 ];
 
 const SEVERITY_CONFIG = {
-  critical: { color: '#f87171', bg: 'rgba(248,113,113,0.08)', border: 'rgba(248,113,113,0.2)' },
-  warning: { color: '#fbbf24', bg: 'rgba(251,191,36,0.08)', border: 'rgba(251,191,36,0.2)' },
-  info: { color: '#60a5fa', bg: 'rgba(96,165,250,0.08)', border: 'rgba(96,165,250,0.2)' },
+  critical: { label: 'Critical', color: 'var(--red)', bg: 'var(--red-soft)', border: 'var(--red-border)' },
+  high: { label: 'High', color: 'var(--red)', bg: 'var(--red-soft)', border: 'var(--red-border)' },
+  warning: { label: 'Warning', color: 'var(--yellow)', bg: 'var(--yellow-soft)', border: 'var(--yellow-border)' },
+  medium: { label: 'Medium', color: 'var(--yellow)', bg: 'var(--yellow-soft)', border: 'var(--yellow-border)' },
+  info: { label: 'Info', color: 'var(--blue)', bg: 'var(--blue-soft)', border: 'var(--blue-border)' },
+  low: { label: 'Low', color: 'var(--blue)', bg: 'var(--blue-soft)', border: 'var(--blue-border)' },
 };
 
-const CopyBtn = ({ text }) => {
-  const [copied, setCopied] = useState(false);
-  const copy = () => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); };
-  return (
-    <button onClick={copy} style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.3rem 0.625rem', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', borderRadius: 7, color: '#64748b', fontSize: '0.7rem', cursor: 'pointer' }}>
-      {copied ? <><Check size={10} color="#34d399" />Copied</> : <><Copy size={10} />Copy</>}
-    </button>
-  );
-};
-
-const Section = ({ icon: Icon, title, color, children, defaultOpen = true }) => {
+function CollapsibleSection({ icon: Icon, title, toneColor, children, defaultOpen = true }) {
   const [open, setOpen] = useState(defaultOpen);
+  const triggerId = useId();
+  const panelId = useId();
+
   return (
-    <div style={{ background: '#0f1120', border: '1px solid #1e2136', borderRadius: 12, overflow: 'hidden' }}>
-      <button onClick={() => setOpen(o => !o)} style={{ width: '100%', display: 'flex', alignItems: 'center', gap: '0.625rem', padding: '0.875rem 1.125rem', background: 'none', border: 'none', cursor: 'pointer', textAlign: 'left' }}>
-        <Icon size={15} color={color} />
-        <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#e2e8f0', flex: 1 }}>{title}</span>
-        {open ? <ChevronUp size={14} color="var(--text-3)" /> : <ChevronDown size={14} color="var(--text-3)" />}
+    <section
+      style={{
+        background: 'var(--bg-surface)',
+        border: '1px solid var(--border)',
+        borderRadius: 12,
+        overflow: 'hidden',
+      }}
+    >
+      <button
+        type="button"
+        id={triggerId}
+        onClick={() => setOpen((prev) => !prev)}
+        aria-expanded={open}
+        aria-controls={panelId}
+        style={{
+          width: '100%',
+          display: 'flex',
+          alignItems: 'center',
+          gap: '0.625rem',
+          padding: '0.875rem 1.125rem',
+          background: 'none',
+          border: 'none',
+          cursor: 'pointer',
+          textAlign: 'left',
+          fontFamily: 'inherit',
+        }}
+      >
+        <Icon size={15} style={{ color: toneColor, flexShrink: 0 }} aria-hidden="true" />
+        <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-1)', flex: 1 }}>
+          {title}
+        </span>
+        {open ? (
+          <ChevronUp size={15} style={{ color: 'var(--text-3)' }} aria-hidden="true" />
+        ) : (
+          <ChevronDown size={15} style={{ color: 'var(--text-3)' }} aria-hidden="true" />
+        )}
       </button>
-      {open && <div style={{ padding: '0 1.125rem 1rem', borderTop: '1px solid #1a1d30' }}>{children}</div>}
-    </div>
+      {open && (
+        <div
+          id={panelId}
+          role="region"
+          aria-labelledby={triggerId}
+          style={{
+            padding: '0.875rem 1.125rem 1.125rem',
+            borderTop: '1px solid var(--border)',
+          }}
+        >
+          {children}
+        </div>
+      )}
+    </section>
   );
-};
+}
+
+function buildSummaryText(result) {
+  if (!result) return '';
+  const parts = [];
+  if (result.errorType) parts.push(`Error Type: ${result.errorType}`);
+  if (result.language) parts.push(`Language: ${result.language}`);
+  if (result.rootCause) parts.push(`\nRoot Cause:\n${result.rootCause}`);
+  if (result.explanation) parts.push(`\nExplanation:\n${result.explanation}`);
+  if (result.quickFix) parts.push(`\nQuick Fix:\n${result.quickFix}`);
+  if (result.fixedCode) parts.push(`\nFixed Code:\n${result.fixedCode}`);
+  if (Array.isArray(result.preventionTips) && result.preventionTips.length > 0) {
+    parts.push(`\nPrevention Tips:\n${result.preventionTips.map((t) => `- ${t}`).join('\n')}`);
+  }
+  return parts.join('\n').trim();
+}
 
 export default function ErrorDebugger() {
+  const toast = useToast();
+
   const [errorMessage, setErrorMessage] = useState('');
   const [code, setCode] = useState('');
   const [language, setLanguage] = useState('');
   const [result, setResult] = useState(null);
+  const [inputsOpen, setInputsOpen] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
+  const canSubmit = !loading && Boolean(errorMessage.trim());
+  const hasAnyContent = Boolean(errorMessage || code || language || result || error);
+
   const analyze = async () => {
-    if (!errorMessage.trim()) return;
-    setLoading(true); setError(''); setResult(null);
+    if (!errorMessage.trim() || loading) return;
+    setLoading(true);
+    setError('');
     try {
-      const { data } = await apiClient.post('/debug/analyze', { errorMessage, code, language });
+      const { data } = await apiClient.post('/debug/analyze', {
+        errorMessage: errorMessage.trim(),
+        code,
+        language: language.trim(),
+      });
+      if (!data?.data) {
+        throw new Error('Server returned an empty analysis result.');
+      }
       setResult(data.data);
-    } catch (err) { setError(err.message || 'Analysis failed'); }
-    finally { setLoading(false); }
+      setInputsOpen(false);
+    } catch (err) {
+      setError(err?.response?.data?.message || err?.message || 'Analysis failed. Please try again.');
+    } finally {
+      setLoading(false);
+    }
   };
 
-  const loadExample = (ex) => {
-    setErrorMessage(ex.error);
-    setCode(ex.code);
-    setLanguage(ex.lang);
+  const handleKeyDown = (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canSubmit) {
+      e.preventDefault();
+      analyze();
+    }
+  };
+
+  const loadExample = (example) => {
+    setErrorMessage(example.error);
+    setCode(example.code);
+    setLanguage(example.lang);
     setResult(null);
+    setError('');
+    setInputsOpen(true);
+    toast.info(`Loaded ${example.label} example`);
   };
 
-  const reset = () => { setErrorMessage(''); setCode(''); setLanguage(''); setResult(null); setError(''); };
+  const reset = () => {
+    setErrorMessage('');
+    setCode('');
+    setLanguage('');
+    setResult(null);
+    setError('');
+    setInputsOpen(true);
+  };
 
-  const LANGS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'Go', 'Rust', 'PHP', 'C++'];
+  const countColor = (len, max) => {
+    if (len >= max) return 'var(--red)';
+    if (len >= max * 0.9) return 'var(--yellow)';
+    return 'var(--text-4)';
+  };
+
+  const resolvedLanguage = (result?.language || language || '').trim();
+  const normalizedLangKey = resolvedLanguage.toLowerCase();
+  const fixedExt = EXT_BY_LANG[normalizedLangKey] || 'txt';
+  const severityKey = typeof result?.severity === 'string' ? result.severity.trim().toLowerCase() : '';
+  const severityMeta = severityKey ? SEVERITY_CONFIG[severityKey] : null;
+  const preventionTips = Array.isArray(result?.preventionTips) ? result.preventionTips : [];
+  const relatedErrors = Array.isArray(result?.relatedErrors) ? result.relatedErrors : [];
 
   return (
     <div style={{ maxWidth: 1200, margin: '0 auto' }}>
-      {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-        <div style={{ width: 40, height: 40, background: 'rgba(248,113,113,0.1)', border: '1px solid rgba(248,113,113,0.2)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Bug size={18} color="#f87171" />
-        </div>
-        <div>
-          <h1 style={{ fontSize: '1.125rem', fontWeight: 700, color: 'white' }}>Smart Error Debugger</h1>
-          <p style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>Paste any error → AI finds root cause, explains it, and provides the fix</p>
-        </div>
-        {(result || errorMessage) && (
-          <button onClick={reset} className="btn-secondary" style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.375rem 0.875rem' }}>
-            <RotateCcw size={12} /> Reset
-          </button>
-        )}
-      </div>
+      <PageHeader
+        eyebrow="Debugging"
+        icon={Bug}
+        iconTone="red"
+        title="Error Debugger"
+        subtitle="Paste an error message and optional code context to diagnose the root cause and review a concrete fix."
+        actions={
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            {result && (
+              <button
+                type="button"
+                onClick={() => setInputsOpen((prev) => !prev)}
+                className="btn-secondary"
+                aria-expanded={inputsOpen}
+                aria-controls="debugger-inputs-panel"
+              >
+                <Edit3 size={14} aria-hidden="true" />
+                {inputsOpen ? 'Hide Inputs' : 'Edit & Re-analyze'}
+              </button>
+            )}
+            {hasAnyContent && (
+              <button type="button" onClick={reset} className="btn-ghost">
+                <RotateCcw size={14} aria-hidden="true" />
+                Reset
+              </button>
+            )}
+          </div>
+        }
+      />
 
-      {/* Input section */}
-      {!result && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
-          {/* Quick examples */}
+      <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+
+      {/* Collapsible Editable Inputs */}
+      {inputsOpen ? (
+        <section
+          id="debugger-inputs-panel"
+          aria-label="Error debugger inputs"
+          style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}
+        >
+          {/* Quick Examples */}
           <div className="section">
-            <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.625rem' }}>Quick Examples</p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
-              {EXAMPLE_ERRORS.map(ex => (
-                <button key={ex.label} onClick={() => loadExample(ex)} className="chip">{ex.label}</button>
-              ))}
+            <p
+              style={{
+                fontSize: '0.6875rem',
+                fontWeight: 700,
+                color: 'var(--text-3)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.08em',
+                marginBottom: '0.625rem',
+              }}
+            >
+              Quick Examples
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+              {EXAMPLE_ERRORS.map((ex) => {
+                const isActive = errorMessage === ex.error && code === ex.code && language === ex.lang;
+                return (
+                  <button
+                    key={ex.label}
+                    type="button"
+                    onClick={() => loadExample(ex)}
+                    className={`chip${isActive ? ' active' : ''}`}
+                    aria-pressed={isActive}
+                  >
+                    {ex.label}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Error message input */}
-          <div className="section" style={{ padding: 0, overflow: 'hidden' }}>
-            <div style={{ padding: '0.875rem 1.125rem', borderBottom: '1px solid #1e2136' }}>
-              <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em' }}>Error Message <span style={{ color: '#f87171' }}>*</span></p>
+          {/* Error Message Input */}
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              borderRadius: 12,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.5rem',
+                padding: '0.625rem 1rem',
+                background: 'var(--bg-muted)',
+                borderBottom: '1px solid var(--border)',
+              }}
+            >
+              <label
+                htmlFor="debugger-error-input"
+                style={{ fontSize: '0.6875rem', fontWeight: 700, color: 'var(--text-2)', textTransform: 'uppercase', letterSpacing: '0.08em' }}
+              >
+                Error Message <span style={{ color: 'var(--red)' }} aria-hidden="true">*</span>
+              </label>
+              <span
+                style={{
+                  fontSize: '0.6875rem',
+                  fontFamily: 'var(--font-mono)',
+                  color: countColor(errorMessage.length, MAX_ERROR_LEN),
+                }}
+              >
+                {errorMessage.length.toLocaleString()}/{MAX_ERROR_LEN.toLocaleString()}
+              </span>
             </div>
-            <textarea value={errorMessage} onChange={e => setErrorMessage(e.target.value)}
-              placeholder="Paste your error message here...&#10;&#10;e.g. TypeError: Cannot read properties of undefined (reading 'map')"
-              rows={5} maxLength={3000}
-              style={{ width: '100%', background: '#080a14', border: 'none', outline: 'none', padding: '1rem 1.125rem', color: '#f87171', fontSize: '0.825rem', fontFamily: "'JetBrains Mono','Fira Code',ui-monospace,monospace", resize: 'vertical', lineHeight: 1.6 }} />
-            <div style={{ padding: '0.5rem 1.125rem', borderTop: '1px solid #1e2136', display: 'flex', justifyContent: 'flex-end' }}>
-              <span style={{ fontSize: '0.65rem', color: 'var(--text-4)', fontFamily: 'monospace' }}>{errorMessage.length}/3000</span>
+            <textarea
+              id="debugger-error-input"
+              value={errorMessage}
+              onChange={(e) => setErrorMessage(e.target.value)}
+              onKeyDown={handleKeyDown}
+              required
+              aria-required="true"
+              spellCheck={false}
+              maxLength={MAX_ERROR_LEN}
+              rows={5}
+              placeholder={"Paste your error message or stack trace here...\n\ne.g. TypeError: Cannot read properties of undefined (reading 'map')"}
+              style={{
+                width: '100%',
+                background: 'var(--bg-code)',
+                color: 'var(--text-code)',
+                border: 'none',
+                outline: 'none',
+                padding: '1rem',
+                fontSize: '0.84rem',
+                fontFamily: 'var(--font-mono)',
+                resize: 'vertical',
+                lineHeight: 1.65,
+              }}
+            />
+          </div>
+
+          {/* Language Selector */}
+          <div role="group" aria-label="Language selection">
+            <p
+              style={{
+                fontSize: '0.6875rem',
+                fontWeight: 700,
+                color: 'var(--text-3)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.08em',
+                marginBottom: '0.5rem',
+              }}
+            >
+              Language{' '}
+              <span style={{ fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>
+                (optional — auto-detected if omitted)
+              </span>
+            </p>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
+              {LANGS.map((lang) => {
+                const isSelected = language === lang;
+                return (
+                  <button
+                    key={lang}
+                    type="button"
+                    onClick={() => setLanguage(isSelected ? '' : lang)}
+                    className={`chip${isSelected ? ' active' : ''}`}
+                    aria-pressed={isSelected}
+                  >
+                    {lang}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* Language selector */}
-          <div>
-            <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.5rem' }}>Language <span style={{ fontWeight: 400, textTransform: 'none' }}>(optional)</span></p>
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
-              {LANGS.map(lang => (
-                <button key={lang} onClick={() => setLanguage(language === lang ? '' : lang)}
-                  className={`chip${language === lang ? ' active' : ''}`}>{lang}</button>
-              ))}
-            </div>
-          </div>
-
-          {/* Code context */}
-          <div className="code-card">
-            <div className="code-toolbar">
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-                <div style={{ display: 'flex', gap: 5 }}>
-                  {['#ff5f57', '#febc2e', '#28c840'].map(c => <div key={c} style={{ width: 10, height: 10, borderRadius: '50%', background: c }} />)}
-                </div>
-                <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', fontWeight: 600 }}>Code Context <span style={{ fontWeight: 400 }}>(optional)</span></span>
+          {/* Code Context */}
+          <div
+            style={{
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              borderRadius: 12,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                padding: '0.625rem 1rem',
+                background: 'var(--bg-muted)',
+                borderBottom: '1px solid var(--border)',
+                flexWrap: 'wrap',
+              }}
+            >
+              <label
+                htmlFor="debugger-code-input"
+                style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-1)' }}
+              >
+                Code Context{' '}
+                <span style={{ fontWeight: 400, color: 'var(--text-3)' }}>(optional)</span>
+              </label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
+                <span
+                  style={{
+                    fontSize: '0.6875rem',
+                    fontFamily: 'var(--font-mono)',
+                    color: countColor(code.length, MAX_CODE_LEN),
+                  }}
+                >
+                  {code.length.toLocaleString()}/{MAX_CODE_LEN.toLocaleString()}
+                </span>
+                {code && <CopyButton text={code} label="Copy" copiedLabel="Copied" className="btn-secondary" size={12} ariaLabel="Copy code context" />}
               </div>
-              {code && <CopyBtn text={code} />}
             </div>
-            <textarea value={code} onChange={e => setCode(e.target.value)}
-              placeholder="// Paste the code that's causing the error (optional but improves analysis)..."
-              rows={8} maxLength={8000}
-              style={{ width: '100%', background: 'transparent', border: 'none', outline: 'none', padding: '1rem', color: '#94a3b8', fontSize: '0.8rem', fontFamily: "'JetBrains Mono','Fira Code',ui-monospace,monospace", resize: 'vertical', lineHeight: 1.7 }} />
+            <textarea
+              id="debugger-code-input"
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              onKeyDown={handleKeyDown}
+              spellCheck={false}
+              autoCapitalize="off"
+              autoComplete="off"
+              autoCorrect="off"
+              maxLength={MAX_CODE_LEN}
+              rows={8}
+              placeholder="// Paste the code snippet around the failure (optional, improves diagnosis)..."
+              style={{
+                width: '100%',
+                background: 'var(--bg-code)',
+                color: 'var(--text-code)',
+                border: 'none',
+                outline: 'none',
+                padding: '1rem',
+                fontSize: '0.82rem',
+                fontFamily: 'var(--font-mono)',
+                resize: 'vertical',
+                lineHeight: 1.7,
+                tabSize: 2,
+              }}
+            />
           </div>
 
-          {error && (
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'rgba(239,68,68,0.07)', border: '1px solid rgba(239,68,68,0.18)', borderRadius: 10, padding: '0.75rem 1rem', color: '#f87171', fontSize: '0.8rem' }}>
-              <AlertCircle size={13} /> {error}
-            </div>
-          )}
+          <ErrorMessage
+            message={error}
+            onRetry={canSubmit ? analyze : undefined}
+            onDismiss={() => setError('')}
+          />
 
-          <button onClick={analyze} disabled={loading || !errorMessage.trim()} className="btn-primary"
-            style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem', background: loading || !errorMessage.trim() ? undefined : 'linear-gradient(135deg, #dc2626, #b91c1c)' }}>
-            {loading
-              ? <><div style={{ width: 16, height: 16, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />Analyzing error...</>
-              : <><Bug size={14} />Debug This Error</>}
-            <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              onClick={analyze}
+              disabled={!canSubmit}
+              className="btn-danger"
+              style={{ flex: 1, minWidth: 220, padding: '0.8rem 1.25rem', justifyContent: 'center' }}
+            >
+              <Bug size={15} aria-hidden="true" />
+              {loading ? 'Analyzing error...' : result ? 'Re-analyze Error' : 'Debug This Error'}
+            </button>
+            {result && (
+              <button
+                type="button"
+                onClick={() => setInputsOpen(false)}
+                className="btn-secondary"
+                style={{ padding: '0.8rem 1rem' }}
+              >
+                <ChevronUp size={14} aria-hidden="true" />
+                Collapse
+              </button>
+            )}
+          </div>
+          <p style={{ fontSize: '0.7rem', color: 'var(--text-4)' }}>
+            Tip: press Ctrl+Enter (or Cmd+Enter) in either field to run the analysis.
+          </p>
+        </section>
+      ) : (
+        /* Collapsed Input Summary Bar */
+        <div
+          id="debugger-inputs-panel"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 12,
+            padding: '0.75rem 1rem',
+          }}
+        >
+          <code
+            style={{
+              flex: 1,
+              minWidth: 200,
+              fontSize: '0.78rem',
+              fontFamily: 'var(--font-mono)',
+              color: 'var(--text-2)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+            title={errorMessage}
+          >
+            {errorMessage}
+          </code>
+          {language && (
+            <span
+              style={{
+                fontSize: '0.7rem',
+                fontWeight: 600,
+                color: 'var(--text-2)',
+                background: 'var(--bg-muted)',
+                border: '1px solid var(--border)',
+                padding: '2px 8px',
+                borderRadius: 99,
+              }}
+            >
+              {language}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setInputsOpen(true)}
+            className="btn-secondary"
+            aria-expanded={false}
+            aria-controls="debugger-inputs-panel"
+          >
+            <ChevronDown size={14} aria-hidden="true" />
+            Edit &amp; Re-analyze
           </button>
         </div>
       )}
 
-      {/* Result */}
-      {result && (
+      {loading && (
+        <div className="section">
+          <LoadingSpinner
+            message="Analyzing error..."
+            detail="Tracing root cause and drafting a fix"
+          />
+        </div>
+      )}
+
+      {/* Analysis Result */}
+      {!loading && result && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
-          {/* Summary banner */}
-          <div style={{ background: 'rgba(248,113,113,0.07)', border: '1px solid rgba(248,113,113,0.2)', borderRadius: 14, padding: '1.125rem 1.25rem' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '0.625rem' }}>
-              <div style={{ background: 'rgba(248,113,113,0.12)', border: '1px solid rgba(248,113,113,0.25)', borderRadius: 8, padding: '4px 10px' }}>
-                <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#f87171', textTransform: 'uppercase', letterSpacing: '0.05em' }}>{result.errorType}</span>
-              </div>
-              {result.language && (
-                <div style={{ background: 'rgba(167,139,250,0.1)', border: '1px solid rgba(167,139,250,0.2)', borderRadius: 8, padding: '4px 10px' }}>
-                  <span style={{ fontSize: '0.7rem', fontWeight: 700, color: '#a78bfa' }}>{result.language}</span>
-                </div>
+          {/* Summary Banner */}
+          <section
+            aria-label="Root cause summary"
+            style={{
+              background: 'var(--red-soft)',
+              border: '1px solid var(--red-border)',
+              borderRadius: 14,
+              padding: '1.25rem 1.375rem',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap', marginBottom: '0.625rem' }}>
+              {result.errorType && (
+                <span
+                  style={{
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    color: 'var(--red)',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--red-border)',
+                    borderRadius: 6,
+                    padding: '3px 9px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.05em',
+                  }}
+                >
+                  {result.errorType}
+                </span>
+              )}
+              {resolvedLanguage && (
+                <span
+                  style={{
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    color: 'var(--accent)',
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--accent-border)',
+                    borderRadius: 6,
+                    padding: '3px 9px',
+                  }}
+                >
+                  {resolvedLanguage}
+                </span>
+              )}
+              {severityMeta && (
+                <span
+                  style={{
+                    fontSize: '0.7rem',
+                    fontWeight: 700,
+                    color: severityMeta.color,
+                    background: severityMeta.bg,
+                    border: `1px solid ${severityMeta.border}`,
+                    borderRadius: 6,
+                    padding: '3px 9px',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.05em',
+                  }}
+                >
+                  {severityMeta.label}
+                </span>
               )}
             </div>
-            <p style={{ fontSize: '1rem', fontWeight: 700, color: '#e2e8f0', marginBottom: '0.375rem' }}>{result.rootCause}</p>
-            <p style={{ fontSize: '0.8rem', color: '#64748b', lineHeight: 1.6 }}>{result.explanation}</p>
-          </div>
+            {result.rootCause && (
+              <h2 style={{ fontSize: '1.05rem', fontWeight: 700, color: 'var(--text-1)', marginBottom: '0.4rem', lineHeight: 1.4 }}>
+                {result.rootCause}
+              </h2>
+            )}
+            {result.explanation && (
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.65 }}>
+                {result.explanation}
+              </p>
+            )}
+          </section>
 
           {/* Quick Fix */}
-          <Section icon={CheckCircle} title="Quick Fix" color="#34d399">
-            <p style={{ fontSize: '0.8rem', color: '#94a3b8', lineHeight: 1.7, paddingTop: '0.875rem' }}>{result.quickFix}</p>
-          </Section>
+          {result.quickFix && (
+            <CollapsibleSection icon={CheckCircle} title="Quick Fix" toneColor="var(--green)" defaultOpen={true}>
+              <p style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.7, whiteSpace: 'pre-line' }}>
+                {result.quickFix}
+              </p>
+            </CollapsibleSection>
+          )}
 
           {/* Fixed Code */}
           {result.fixedCode && (
-            <div style={{ background: '#0f1120', border: '1px solid #1e2136', borderRadius: 12, overflow: 'hidden' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.875rem 1.125rem', borderBottom: '1px solid #1a1d30' }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem' }}>
-                  <Code2 size={15} color="#34d399" />
-                  <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#e2e8f0' }}>Fixed Code</span>
-                </div>
-                <CopyBtn text={result.fixedCode} />
-              </div>
-              <pre style={{ margin: 0, padding: '1rem 1.125rem', fontSize: '0.8rem', color: '#94a3b8', fontFamily: "'JetBrains Mono','Fira Code',monospace", lineHeight: 1.7, overflowX: 'auto', background: '#080a14' }}>{result.fixedCode}</pre>
-            </div>
+            <CodeBlock
+              code={result.fixedCode}
+              language={normalizedLangKey || 'text'}
+              title="Fixed Code"
+              filename={`fixed-code.${fixedExt}`}
+              showDownload={true}
+            />
           )}
 
           {/* Prevention Tips */}
-          {result.preventionTips?.length > 0 && (
-            <Section icon={Shield} title="Prevention Tips" color="#a78bfa" defaultOpen={true}>
-              <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingTop: '0.875rem' }}>
-                {result.preventionTips.map((tip, i) => (
-                  <li key={i} style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-start' }}>
-                    <div style={{ width: 18, height: 18, borderRadius: '50%', background: 'rgba(167,139,250,0.12)', border: '1px solid rgba(167,139,250,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 1 }}>
-                      <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#a78bfa' }} />
-                    </div>
-                    <span style={{ fontSize: '0.8rem', color: '#94a3b8', lineHeight: 1.6 }}>{tip}</span>
+          {preventionTips.length > 0 && (
+            <CollapsibleSection icon={Shield} title="Prevention Tips" toneColor="var(--accent)" defaultOpen={true}>
+              <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.55rem', listStyle: 'none' }}>
+                {preventionTips.map((tip, idx) => (
+                  <li key={idx} style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-start' }}>
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 18,
+                        height: 18,
+                        borderRadius: '50%',
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-border)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        marginTop: 2,
+                      }}
+                    >
+                      <span style={{ width: 5, height: 5, borderRadius: '50%', background: 'var(--accent)' }} />
+                    </span>
+                    <span style={{ fontSize: '0.84rem', color: 'var(--text-2)', lineHeight: 1.6 }}>{tip}</span>
                   </li>
                 ))}
               </ul>
-            </Section>
+            </CollapsibleSection>
           )}
 
           {/* Related Errors */}
-          {result.relatedErrors?.length > 0 && (
-            <Section icon={Lightbulb} title="Related Errors to Watch Out For" color="#fbbf24" defaultOpen={false}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem', paddingTop: '0.875rem' }}>
-                {result.relatedErrors.map((err, i) => (
-                  <div key={i} style={{ background: 'rgba(251,191,36,0.05)', border: '1px solid rgba(251,191,36,0.15)', borderRadius: 8, padding: '0.625rem 0.875rem' }}>
-                    <p style={{ fontSize: '0.8rem', color: '#94a3b8', fontFamily: 'monospace' }}>{err}</p>
+          {relatedErrors.length > 0 && (
+            <CollapsibleSection
+              icon={Lightbulb}
+              title="Related Errors to Watch Out For"
+              toneColor="var(--yellow)"
+              defaultOpen={false}
+            >
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
+                {relatedErrors.map((relErr, idx) => (
+                  <div
+                    key={idx}
+                    style={{
+                      background: 'var(--yellow-soft)',
+                      border: '1px solid var(--yellow-border)',
+                      borderRadius: 8,
+                      padding: '0.625rem 0.875rem',
+                    }}
+                  >
+                    <p style={{ fontSize: '0.8rem', color: 'var(--text-1)', fontFamily: 'var(--font-mono)', lineHeight: 1.5 }}>
+                      {relErr}
+                    </p>
                   </div>
                 ))}
               </div>
-            </Section>
+            </CollapsibleSection>
           )}
 
-          {/* Debug another */}
-          <button onClick={reset} className="btn-secondary" style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.625rem 1.25rem', alignSelf: 'flex-start' }}>
-            <Bug size={13} /> Debug Another Error
-          </button>
+          {/* Bottom Actions */}
+          <div style={{ display: 'flex', gap: '0.625rem', flexWrap: 'wrap', alignItems: 'center' }}>
+            <button type="button" onClick={() => setInputsOpen(true)} className="btn-secondary">
+              <Edit3 size={14} aria-hidden="true" />
+              Edit &amp; Re-analyze
+            </button>
+            <CopyButton
+              text={buildSummaryText(result)}
+              label="Copy Summary"
+              copiedLabel="Copied"
+              className="btn-secondary"
+              size={13}
+              ariaLabel="Copy full debugging summary"
+            />
+            <button type="button" onClick={reset} className="btn-ghost">
+              <Bug size={14} aria-hidden="true" />
+              Debug Another Error
+            </button>
+          </div>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -3,7 +3,7 @@
 [![Live Demo](https://img.shields.io/badge/Live_Demo-devflow--ai--rust.vercel.app-141413?style=flat-square&logo=vercel&logoColor=white)](https://devflow-ai-rust.vercel.app)
 [![Stack](https://img.shields.io/badge/Stack-MERN_%7C_OAuth_2.0_%7C_Groq-D94826?style=flat-square)](https://github.com/ijharul/Devflow-AI)
 
-**DevFlow** is a full-stack developer workspace for drafting visual architecture diagrams, debugging backend errors, comparing architectural approaches, and generating deployment configurations in one interface.
+**DevFlow** is a full-stack developer workspace for drafting system diagrams, debugging backend errors, comparing architectural approaches, and preparing deployment configurations in one place. The interface uses a calm editorial layout with a warm drafting-paper light mode and a charcoal dark mode.
 
 **Live Frontend:** [devflow-ai-rust.vercel.app](https://devflow-ai-rust.vercel.app)
 
@@ -11,10 +11,12 @@
 
 ## Key Features
 
-- **Architecture & Diagram Workspace:** Generate and edit structured architecture flows with Mermaid diagram editing and side-by-side architecture comparisons.
-- **Workflow & Config Generator:** Draft Docker and cloud deployment configurations with step-by-step setup guides.
-- **Intelligent Debugger:** Analyze error traces, inspect root causes, and review suggested patches quickly.
-- **Authentication & Sessions:** JWT-backed session handling alongside Google and GitHub OAuth 2.0 sign-in with protected routes.
+- **Editorial Workspace & Themes:** Warm drafting-paper light mode and charcoal dark mode, paired with a live dashboard reflecting recent workspace activity.
+- **Command Palette (`Ctrl+K`):** Jump quickly between pages, tools, and actions from anywhere in the workspace.
+- **Architecture & Diagram Workspace:** Draft and compare system architectures with Mermaid diagrams featuring zoom controls, export, and handoff into the interactive diagram editor.
+- **Deployment & Repo Workflows:** Generate Docker and cloud deployment configs, inspect code, and work directly against connected GitHub repositories.
+- **Error Debugger & Safe Rendering:** Inspect backend error traces, root causes, and suggested fixes rendered through safe markdown formatting.
+- **Auth & Security:** JWT sessions plus Google and GitHub OAuth 2.0 sign-in, protected routes, security headers, input sanitization, and tiered rate limiting.
 
 ---
 
@@ -22,8 +24,8 @@
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Frontend** | React.js (Vite), CSS |
-| **Backend** | Node.js, Express.js, REST APIs |
+| **Frontend** | React 19 (Vite), Tailwind CSS, Mermaid |
+| **Backend** | Node.js, Express 5, REST APIs |
 | **Database** | MongoDB Atlas |
 | **Auth** | JWT, Google OAuth 2.0, GitHub OAuth 2.0 |
 | **LLM Engine** | Groq API (LLaMA 3.3 70B) |
@@ -35,6 +37,7 @@
 
 ```text
 Devflow-AI/
+├── .github/workflows/  # CI (server checks/tests, client lint/build, Docker builds)
 ├── client/             # React + Vite frontend
 ├── server/             # Node.js + Express backend
 ├── docker-compose.yml
@@ -54,7 +57,7 @@ cd server && npm install
 cd ../client && npm install
 ```
 
-Run locally:
+Configure `server/.env` using `server/.env.example`, then run locally:
 
 ```bash
 # Terminal 1 — Backend
@@ -62,6 +65,23 @@ cd server && npm run dev
 
 # Terminal 2 — Frontend
 cd client && npm run dev
+```
+
+### Verification
+
+```bash
+# Run server tests
+cd server && npm test
+
+# Lint and build the client
+cd client && npm run lint && npm run build
+```
+
+Docker image builds (matching CI):
+
+```bash
+docker build -t devflow-server ./server
+docker build --build-arg VITE_API_URL=/api -t devflow-client ./client
 ```
 
 ---

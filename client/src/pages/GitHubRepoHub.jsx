@@ -1,571 +1,2013 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
-import { useParams, Link } from 'react-router-dom';
-import apiClient from '../api/apiClient';
-import mermaid from 'mermaid';
-import MessageBubble from '../components/Chat/MessageBubble';
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import {
-  Network, Container, MessageSquare, ArrowLeft, GitBranch, Copy, Check,
-  Sparkles, AlertCircle, ChevronDown, ChevronUp, Send, RotateCcw,
-  Star, ExternalLink, Zap, CheckCircle, Loader
+  Network,
+  Container,
+  MessageSquare,
+  ArrowLeft,
+  GitBranch,
+  Send,
+  RotateCcw,
+  Star,
+  ExternalLink,
+  CheckCircle2,
+  AlertCircle,
+  RefreshCw,
+  Layers,
 } from 'lucide-react';
-
-mermaid.initialize({
-  startOnLoad: false, theme: 'dark',
-  themeVariables: {
-    primaryColor: '#7c3aed', primaryTextColor: '#e2e8f0', primaryBorderColor: '#5b21b6',
-    lineColor: '#4b5563', background: '#0f1021', mainBkg: '#161829', nodeBorder: '#5b21b6',
-    fontFamily: 'Inter, system-ui, sans-serif', fontSize: '14px',
-  },
-  securityLevel: 'loose',
-  suppressErrorRendering: true,
-});
-
-/* ── helpers ── */
-const CopyBtn = ({ text, label = 'Copy' }) => {
-  const [c, setC] = useState(false);
-  const copy = () => { navigator.clipboard.writeText(text); setC(true); setTimeout(() => setC(false), 2000); };
-  return (
-    <button onClick={copy} style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px', background: 'rgba(255,255,255,0.05)', border: '1px solid rgba(255,255,255,0.09)', borderRadius: 7, color: c ? '#34d399' : '#64748b', fontSize: '0.7rem', cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s' }}>
-      {c ? <><Check size={10} />Copied</> : <><Copy size={10} />{label}</>}
-    </button>
-  );
-};
-
-const CodeBlock = ({ title, code, lang = '', defaultOpen = true }) => {
-  const [open, setOpen] = useState(defaultOpen);
-  if (!code) return null;
-  return (
-    <div style={{ background: '#080a12', border: '1px solid #1a1e2e', borderRadius: 12, overflow: 'hidden' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.6rem 1rem', borderBottom: '1px solid #141828', background: 'rgba(255,255,255,0.02)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          <div style={{ display: 'flex', gap: 4 }}>
-            <div style={{ width: 9, height: 9, borderRadius: '50%', background: '#ff5f57' }} />
-            <div style={{ width: 9, height: 9, borderRadius: '50%', background: '#febc2e' }} />
-            <div style={{ width: 9, height: 9, borderRadius: '50%', background: '#28c840' }} />
-          </div>
-          <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', fontWeight: 600 }}>{title}</span>
-          {lang && <span style={{ fontSize: '0.6rem', background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.2)', color: '#60a5fa', padding: '1px 6px', borderRadius: 99 }}>{lang}</span>}
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem' }}>
-          <CopyBtn text={code} />
-          <button onClick={() => setOpen(o => !o)} style={{ display: 'flex', alignItems: 'center', padding: '4px 8px', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.07)', borderRadius: 7, color: '#64748b', cursor: 'pointer' }}>
-            {open ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
-          </button>
-        </div>
-      </div>
-      {open && <pre style={{ margin: 0, padding: '1rem', overflowX: 'auto', fontSize: '0.75rem', lineHeight: 1.65, color: '#94a3b8', fontFamily: "'JetBrains Mono','Fira Code',monospace" }}><code>{code}</code></pre>}
-    </div>
-  );
-};
-
-const Pill = ({ label, color = '#a78bfa', bg = 'rgba(167,139,250,0.1)', border = 'rgba(167,139,250,0.2)' }) => (
-  <span style={{ fontSize: '0.7rem', background: bg, border: `1px solid ${border}`, color, padding: '3px 10px', borderRadius: 99, fontWeight: 600 }}>{label}</span>
-);
-
-const sLabel = (text) => (
-  <p style={{ fontSize: '0.6rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.75rem' }}>{text}</p>
-);
+import apiClient, { invalidateCache } from '../api/apiClient';
+import { useToast } from '../context/ToastContext';
+import PageHeader from '../components/common/PageHeader';
+import CodeBlock from '../components/common/CodeBlock';
+import CopyButton from '../components/common/CopyButton';
+import SafeMarkdown from '../components/common/SafeMarkdown';
+import MermaidDiagram from '../components/common/MermaidDiagram';
+import ErrorMessage from '../components/common/ErrorMessage';
+import LoadingSpinner from '../components/common/LoadingSpinner';
+import MessageBubble from '../components/Chat/MessageBubble';
 
 const TABS = [
-  { key: 'design',  label: 'System Design',   icon: Network,       color: '#a78bfa' },
-  { key: 'devops',  label: 'DevOps',           icon: Container,     color: '#60a5fa' },
-  { key: 'chat',    label: 'Deploy Assistant', icon: MessageSquare, color: '#34d399' },
+  { key: 'design', label: 'System Design', icon: Network },
+  { key: 'devops', label: 'DevOps', icon: Container },
+  { key: 'chat', label: 'Deploy Assistant', icon: MessageSquare },
 ];
+
+const VALID_TABS = new Set(['design', 'devops', 'chat']);
 
 const SUGGESTIONS = [
-  'How do I deploy this to AWS?', 'Generate Kubernetes manifests',
-  'Set up environment variables', 'Configure Nginx reverse proxy',
-  'Deploy to Railway or Render', 'Set up monitoring and logging',
+  'How do I deploy this to AWS?',
+  'Generate Kubernetes manifests',
+  'Set up environment variables',
+  'Configure Nginx reverse proxy',
+  'Deploy to Railway or Render',
+  'Set up monitoring and logging',
 ];
 
-/* ── main component ── */
+const MAX_CHAT_LENGTH = 2000;
+
+function getTabFromLocation(pathname = '', search = '') {
+  const lowerPath = pathname.toLowerCase();
+  if (lowerPath.endsWith('/system-design')) return 'design';
+  if (lowerPath.endsWith('/devops')) return 'devops';
+  if (lowerPath.endsWith('/deploy-chat')) return 'chat';
+
+  const params = new URLSearchParams(search);
+  const queryTab = (params.get('tab') || '').toLowerCase();
+  if (VALID_TABS.has(queryTab)) return queryTab;
+
+  return 'design';
+}
+
+function toStringList(value) {
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => (typeof item === 'string' ? item.trim() : item != null ? String(item) : ''))
+      .filter(Boolean);
+  }
+  if (typeof value === 'string' && value.trim()) {
+    return [value.trim()];
+  }
+  return [];
+}
+
+function toArray(value) {
+  return Array.isArray(value) ? value : [];
+}
+
+function isAbortError(err) {
+  return err?.name === 'AbortError' || err?.name === 'CanceledError' || err?.message === 'canceled';
+}
+
+function isSafeHttpUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+let msgSeq = 0;
+function makeMsg(role, content, extra = {}) {
+  msgSeq += 1;
+  return { id: `gh-msg-${msgSeq}`, role, content, ...extra };
+}
+
+function buildGreeting(fullName) {
+  return makeMsg(
+    'assistant',
+    `Hi — I am the Deploy Assistant for **${fullName || 'this repository'}**. I have context on this repository's directory structure, detected stack, and key configuration files.\n\nAsk me about containerization, CI/CD pipelines, environment variables, or cloud deployment.`,
+    { isGreeting: true }
+  );
+}
+
+const SectionLabel = ({ children }) => (
+  <p
+    style={{
+      fontSize: '0.66rem',
+      fontWeight: 700,
+      color: 'var(--text-3)',
+      textTransform: 'uppercase',
+      letterSpacing: '0.09em',
+      marginBottom: '0.75rem',
+    }}
+  >
+    {children}
+  </p>
+);
+
+const StackPill = ({ label, tone = 'neutral' }) => {
+  const styles =
+    tone === 'accent'
+      ? {
+          color: 'var(--accent)',
+          background: 'var(--accent-soft)',
+          border: '1px solid var(--accent-border)',
+        }
+      : tone === 'teal'
+        ? {
+            color: 'var(--teal)',
+            background: 'var(--teal-soft)',
+            border: '1px solid color-mix(in srgb, var(--teal) 26%, transparent)',
+          }
+        : {
+            color: 'var(--text-2)',
+            background: 'var(--bg-muted)',
+            border: '1px solid var(--border)',
+          };
+
+  return (
+    <span
+      style={{
+        fontSize: '0.72rem',
+        fontFamily: 'var(--font-mono)',
+        fontWeight: 600,
+        padding: '2px 9px',
+        borderRadius: 99,
+        ...styles,
+      }}
+    >
+      {label}
+    </span>
+  );
+};
+
 export default function GitHubRepoHub() {
   const { repoId } = useParams();
-  const [repo, setRepo]         = useState(null);
-  const [tab, setTab]           = useState('design');
+  return <GitHubRepoHubContent key={repoId} repoId={repoId} />;
+}
+
+function GitHubRepoHubContent({ repoId }) {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const toast = useToast();
+
+  // Derive active tab directly from URL pathname or ?tab= query param
+  const tab = useMemo(
+    () => getTabFromLocation(location.pathname, location.search),
+    [location.pathname, location.search]
+  );
+
+  const [repo, setRepo] = useState(null);
   const [fetching, setFetching] = useState(true);
-  const [error, setError]       = useState('');
+  const [error, setError] = useState('');
 
-  /* per-tab generation state */
-  const [sdLoading, setSdLoading]   = useState(false);
-  const [doLoading, setDoLoading]   = useState(false);
-  const [sdResult, setSdResult]     = useState(null);
-  const [doResult, setDoResult]     = useState(null);
-  const [sdError, setSdError]       = useState('');
-  const [doError, setDoError]       = useState('');
+  // Generation state
+  const [sdLoading, setSdLoading] = useState(false);
+  const [doLoading, setDoLoading] = useState(false);
+  const [autoGenerating, setAutoGenerating] = useState(false);
+  const [sdResult, setSdResult] = useState(null);
+  const [doResult, setDoResult] = useState(null);
+  const [sdError, setSdError] = useState('');
+  const [doError, setDoError] = useState('');
 
-  /* diagram */
-  const mermaidRef                  = useRef(null);
-  const [diagramErr, setDiagramErr] = useState(false);
-
-  /* chat */
-  const [messages, setMessages]     = useState([]);
-  const [input, setInput]           = useState('');
+  // Chat state
+  const [messages, setMessages] = useState([]);
+  const [chatInput, setChatInput] = useState('');
   const [chatLoading, setChatLoading] = useState(false);
-  const [chatError, setChatError]   = useState('');
-  const bottomRef                   = useRef(null);
-  const inputRef                    = useRef(null);
+  const [chatError, setChatError] = useState('');
 
-  /* ── load repo ── */
+  const bottomRef = useRef(null);
+  const inputRef = useRef(null);
+  const tabRefs = useRef({});
+
+  // Request lifecycle refs
+  const repoEpochRef = useRef(0);
+  const chatSeqRef = useRef(0);
+  const repoAbortRef = useRef(null);
+  const genAbortRef = useRef(null);
+  const sdAbortRef = useRef(null);
+  const doAbortRef = useRef(null);
+  const chatAbortRef = useRef(null);
+
+  const handleSelectTab = useCallback(
+    (nextTab) => {
+      if (!VALID_TABS.has(nextTab)) return;
+      const params = new URLSearchParams(location.search);
+      params.set('tab', nextTab);
+      navigate(`/github/${repoId}?${params.toString()}`, { replace: true });
+    },
+    [location.search, navigate, repoId]
+  );
+
+  const handleTabKeyDown = useCallback(
+    (e, idx) => {
+      let nextIdx = null;
+      if (e.key === 'ArrowRight') nextIdx = (idx + 1) % TABS.length;
+      else if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + TABS.length) % TABS.length;
+      else if (e.key === 'Home') nextIdx = 0;
+      else if (e.key === 'End') nextIdx = TABS.length - 1;
+
+      if (nextIdx !== null) {
+        e.preventDefault();
+        const nextKey = TABS[nextIdx].key;
+        handleSelectTab(nextKey);
+        tabRefs.current[nextKey]?.focus();
+      }
+    },
+    [handleSelectTab]
+  );
+
+  const loadRepo = useCallback(async (targetRepoId) => {
+    const epoch = repoEpochRef.current;
+    repoAbortRef.current?.abort();
+    const controller = new AbortController();
+    repoAbortRef.current = controller;
+
+    setFetching(true);
+    setError('');
+
+    try {
+      const { data } = await apiClient.get(`/github/repos/${targetRepoId}`, {
+        cache: false,
+        signal: controller.signal,
+      });
+      if (repoEpochRef.current !== epoch || controller.signal.aborted) return;
+
+      const r = data?.data || null;
+      if (!r) {
+        setError('Repository data could not be loaded.');
+        return;
+      }
+      setRepo(r);
+      setSdResult(r.systemDesign || null);
+      setDoResult(r.devopsPipeline || null);
+      setMessages([buildGreeting(r.fullName || r.name)]);
+    } catch (err) {
+      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      setError(err?.message || 'Failed to load repository.');
+    } finally {
+      if (repoEpochRef.current === epoch && repoAbortRef.current === controller) {
+        setFetching(false);
+      }
+    }
+  }, []);
+
+  // Initial fetch on mount (key={repoId} guarantees full state reset on repo switch)
   useEffect(() => {
-    apiClient.get(`/github/repos/${repoId}`, { cache: false })
-      .then(({ data }) => {
-        const r = data.data;
-        setRepo(r);
-        if (r.systemDesign)   setSdResult(r.systemDesign);
-        if (r.devopsPipeline) setDoResult(r.devopsPipeline);
-        setMessages([{
-          role: 'assistant',
-          content: `Hi! I'm your AI Deploy Assistant for **${r.fullName}**. I have full context of this repo's structure, stack, and files.\n\nAsk me anything about deploying, scaling, or CI/CD for this project!`,
-        }]);
+    const epoch = repoEpochRef.current;
+    const controller = new AbortController();
+    repoAbortRef.current = controller;
+
+    apiClient
+      .get(`/github/repos/${repoId}`, {
+        cache: false,
+        signal: controller.signal,
       })
-      .catch(() => setError('Failed to load repository'))
-      .finally(() => setFetching(false));
+      .then(({ data }) => {
+        if (repoEpochRef.current !== epoch || controller.signal.aborted) return;
+        const r = data?.data || null;
+        if (!r) {
+          setError('Repository data could not be loaded.');
+          return;
+        }
+        setRepo(r);
+        setSdResult(r.systemDesign || null);
+        setDoResult(r.devopsPipeline || null);
+        setMessages([buildGreeting(r.fullName || r.name)]);
+      })
+      .catch((err) => {
+        if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+        setError(err?.message || 'Failed to load repository.');
+      })
+      .finally(() => {
+        if (repoEpochRef.current === epoch && repoAbortRef.current === controller) {
+          setFetching(false);
+        }
+      });
+
+    return () => {
+      repoEpochRef.current += 1;
+      chatSeqRef.current += 1;
+      controller.abort();
+      genAbortRef.current?.abort();
+      sdAbortRef.current?.abort();
+      doAbortRef.current?.abort();
+      chatAbortRef.current?.abort();
+    };
   }, [repoId]);
 
-  /* ── auto-generate if nothing exists ── */
-  const autoGenerate = useCallback(async () => {
-    if (sdResult && doResult) return;
-    setSdLoading(true); setDoLoading(true);
-    setSdError(''); setDoError('');
+  // Explicit user-triggered auto-generate (never burns quota automatically on mount)
+  const handleAutoGenerate = async () => {
+    if (autoGenerating || sdLoading || doLoading) return;
+    const epoch = repoEpochRef.current;
+
+    genAbortRef.current?.abort();
+    const controller = new AbortController();
+    genAbortRef.current = controller;
+
+    setAutoGenerating(true);
+    setSdLoading(true);
+    setDoLoading(true);
+    setSdError('');
+    setDoError('');
+
     try {
-      const { data } = await apiClient.post(`/github/repos/${repoId}/auto-generate`, {}, { cache: false });
-      if (data.data.systemDesign)   setSdResult(data.data.systemDesign);
-      if (data.data.devopsPipeline) setDoResult(data.data.devopsPipeline);
-      if (data.data.errors?.systemDesign)   setSdError(data.data.errors.systemDesign);
-      if (data.data.errors?.devopsPipeline) setDoError(data.data.errors.devopsPipeline);
+      const { data } = await apiClient.post(
+        `/github/repos/${repoId}/auto-generate`,
+        {},
+        { cache: false, signal: controller.signal }
+      );
+      if (repoEpochRef.current !== epoch || controller.signal.aborted) return;
+
+      const payload = data?.data || {};
+      let updatedAny = false;
+
+      if (payload.systemDesign) {
+        setSdResult(payload.systemDesign);
+        setRepo((prev) => (prev ? { ...prev, systemDesign: payload.systemDesign } : prev));
+        updatedAny = true;
+      }
+      if (payload.devopsPipeline) {
+        setDoResult(payload.devopsPipeline);
+        setRepo((prev) => (prev ? { ...prev, devopsPipeline: payload.devopsPipeline } : prev));
+        updatedAny = true;
+      }
+
+      if (payload.errors?.systemDesign) setSdError(payload.errors.systemDesign);
+      if (payload.errors?.devopsPipeline) setDoError(payload.errors.devopsPipeline);
+
+      if (updatedAny) {
+        invalidateCache('/github/repos');
+      }
+
+      if (payload.systemDesign && payload.devopsPipeline) {
+        toast.success('System design and DevOps configuration generated.');
+      } else if (payload.systemDesign || payload.devopsPipeline) {
+        toast.warning('Partial generation completed. Check the tab with an error to retry.');
+      } else {
+        toast.error('Generation failed. Please retry.');
+      }
     } catch (err) {
-      setSdError(err.message);
-      setDoError(err.message);
+      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      const msg = err?.message || 'Failed to generate repository analysis.';
+      setSdError(msg);
+      setDoError(msg);
+      toast.error(msg);
     } finally {
-      setSdLoading(false); setDoLoading(false);
+      if (repoEpochRef.current === epoch && genAbortRef.current === controller) {
+        setAutoGenerating(false);
+        setSdLoading(false);
+        setDoLoading(false);
+      }
     }
-  }, [repoId, sdResult, doResult]);
+  };
 
-  useEffect(() => {
-    if (repo && !sdResult && !doResult && !sdLoading) autoGenerate();
-  }, [repo]);
-
-  /* ── re-generate individual ── */
+  // Individual regeneration — preserves previous results until new result arrives or fails
   const regenSD = async () => {
-    setSdLoading(true); setSdError(''); setSdResult(null);
+    if (sdLoading) return;
+    const epoch = repoEpochRef.current;
+
+    sdAbortRef.current?.abort();
+    const controller = new AbortController();
+    sdAbortRef.current = controller;
+
+    setSdLoading(true);
+    setSdError('');
+
     try {
-      const { data } = await apiClient.post(`/github/repos/${repoId}/system-design`, {}, { cache: false });
-      setSdResult(data.data);
-    } catch (err) { setSdError(err.message); }
-    finally { setSdLoading(false); }
+      const { data } = await apiClient.post(
+        `/github/repos/${repoId}/system-design`,
+        {},
+        { cache: false, signal: controller.signal }
+      );
+      if (repoEpochRef.current !== epoch || controller.signal.aborted) return;
+
+      const result = data?.data || null;
+      if (result) {
+        setSdResult(result);
+        setRepo((prev) => (prev ? { ...prev, systemDesign: result } : prev));
+        invalidateCache('/github/repos');
+        toast.success('System design generated.');
+      }
+    } catch (err) {
+      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      const msg = err?.message || 'Failed to generate system design.';
+      setSdError(msg);
+      toast.error(msg);
+    } finally {
+      if (repoEpochRef.current === epoch && sdAbortRef.current === controller) {
+        setSdLoading(false);
+      }
+    }
   };
 
   const regenDO = async () => {
-    setDoLoading(true); setDoError(''); setDoResult(null);
+    if (doLoading) return;
+    const epoch = repoEpochRef.current;
+
+    doAbortRef.current?.abort();
+    const controller = new AbortController();
+    doAbortRef.current = controller;
+
+    setDoLoading(true);
+    setDoError('');
+
     try {
-      const { data } = await apiClient.post(`/github/repos/${repoId}/devops`, {}, { cache: false });
-      setDoResult(data.data);
-    } catch (err) { setDoError(err.message); }
-    finally { setDoLoading(false); }
+      const { data } = await apiClient.post(
+        `/github/repos/${repoId}/devops`,
+        {},
+        { cache: false, signal: controller.signal }
+      );
+      if (repoEpochRef.current !== epoch || controller.signal.aborted) return;
+
+      const result = data?.data || null;
+      if (result) {
+        setDoResult(result);
+        setRepo((prev) => (prev ? { ...prev, devopsPipeline: result } : prev));
+        invalidateCache('/github/repos');
+        toast.success('DevOps configuration generated.');
+      }
+    } catch (err) {
+      if (isAbortError(err) || repoEpochRef.current !== epoch) return;
+      const msg = err?.message || 'Failed to generate DevOps configuration.';
+      setDoError(msg);
+      toast.error(msg);
+    } finally {
+      if (repoEpochRef.current === epoch && doAbortRef.current === controller) {
+        setDoLoading(false);
+      }
+    }
   };
 
-  /* ── mermaid ── */
+  // Scroll chat to bottom when messages change
   useEffect(() => {
-    if (!sdResult?.mermaidDiagram || !mermaidRef.current) return;
-    (async () => {
-      try {
-        mermaidRef.current.innerHTML = '';
-        setDiagramErr(false);
-        const clean = sdResult.mermaidDiagram
-          .replace(/^```(?:mermaid)?\s*/i, '')
-          .replace(/\s*```\s*$/, '')
-          .replace(/\|>/g, '|') // Fix invalid arrows like `-->|Text|>` 
-          .replace(/;\s*(?=[A-Za-z])/g, '\n') // Replace semicolons with newlines for better rendering
-          .replace(/->>/g, '-->') // Fix sequence diagram arrows
-          .trim();
-        const { svg } = await mermaid.render(`mermaid-${Date.now()}`, clean);
-        if (mermaidRef.current) mermaidRef.current.innerHTML = svg;
-      } catch { setDiagramErr(true); }
-    })();
-  }, [sdResult?.mermaidDiagram, tab]);
+    if (tab === 'chat') {
+      bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages, chatLoading, tab]);
 
-  /* ── chat ── */
-  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+  const sendMessage = async (textOverride, retryMessageId = null) => {
+    const raw = textOverride !== undefined ? textOverride : chatInput;
+    const msg = String(raw || '').trim();
+    if (!msg || chatLoading || !repo) return;
 
-  const sendMessage = async (text) => {
-    const msg = text || input.trim();
-    if (!msg || chatLoading) return;
-    setInput(''); setChatError('');
-    setMessages(p => [...p, { role: 'user', content: msg }]);
+    if (msg.length > MAX_CHAT_LENGTH) {
+      setChatError(`Message must be ${MAX_CHAT_LENGTH} characters or fewer.`);
+      return;
+    }
+
+    const epoch = repoEpochRef.current;
+    const seq = ++chatSeqRef.current;
+
+    chatAbortRef.current?.abort();
+    const controller = new AbortController();
+    chatAbortRef.current = controller;
+
+    // Exclude greeting and failed turns from history sent to backend
+    const baseMessages = retryMessageId
+      ? messages.filter((m) => m.id !== retryMessageId)
+      : messages;
+    const historyPayload = baseMessages
+      .filter((m) => !m.isGreeting && !m.failed && (m.role === 'user' || m.role === 'assistant'))
+      .map(({ role, content }) => ({ role, content }));
+
+    const pendingUserMsg = makeMsg('user', msg);
+
+    if (textOverride === undefined && !retryMessageId) {
+      setChatInput('');
+    }
+    setChatError('');
+    setMessages([...baseMessages, pendingUserMsg]);
     setChatLoading(true);
+
     try {
-      const { data } = await apiClient.post(`/github/repos/${repoId}/deploy-chat`, {
-        message: msg,
-        history: messages.map(({ role, content }) => ({ role, content })),
-      });
-      setMessages(p => [...p, { role: 'assistant', content: data.data.reply }]);
-    } catch (err) { setChatError(err.message); }
-    finally { setChatLoading(false); inputRef.current?.focus(); }
+      const { data } = await apiClient.post(
+        `/github/repos/${repoId}/deploy-chat`,
+        {
+          message: msg,
+          history: historyPayload,
+        },
+        { signal: controller.signal }
+      );
+      if (
+        repoEpochRef.current !== epoch ||
+        chatSeqRef.current !== seq ||
+        controller.signal.aborted
+      ) {
+        return;
+      }
+      const reply = data?.data?.reply || 'No response received. Please retry.';
+      setMessages((prev) => [...prev, makeMsg('assistant', reply)]);
+    } catch (err) {
+      if (
+        isAbortError(err) ||
+        repoEpochRef.current !== epoch ||
+        chatSeqRef.current !== seq
+      ) {
+        return;
+      }
+      const errText = err?.message || 'Failed to send message. Please retry.';
+      setMessages((prev) =>
+        prev.map((m) => (m.id === pendingUserMsg.id ? { ...m, failed: true, errorText: errText } : m))
+      );
+    } finally {
+      if (repoEpochRef.current === epoch && chatSeqRef.current === seq) {
+        setChatLoading(false);
+        inputRef.current?.focus();
+      }
+    }
   };
 
-  /* ── loading / error states ── */
-  if (fetching) return (
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', height: '50vh', gap: '0.75rem', color: 'var(--text-3)' }}>
-      <span className="spinner" /> Loading repository…
-    </div>
+  const handleClearChat = useCallback(() => {
+    chatSeqRef.current += 1;
+    chatAbortRef.current?.abort();
+    setChatLoading(false);
+    setChatError('');
+    setChatInput('');
+    setMessages(repo ? [buildGreeting(repo.fullName || repo.name)] : []);
+    inputRef.current?.focus();
+  }, [repo]);
+
+  // Derived safe fields for System Design
+  const sdDetectedStack = useMemo(() => toStringList(sdResult?.detectedStack), [sdResult]);
+  const sdComponents = useMemo(
+    () => toArray(sdResult?.components).filter((c) => c && typeof c === 'object'),
+    [sdResult]
+  );
+  const sdTechStackEntries = useMemo(() => {
+    const raw = sdResult?.techStack;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return [];
+    return Object.entries(raw).map(([layer, techs]) => [layer, toStringList(techs)]);
+  }, [sdResult]);
+  const sdScalabilityNotes = useMemo(() => toStringList(sdResult?.scalabilityNotes), [sdResult]);
+  const sdImprovements = useMemo(() => toStringList(sdResult?.improvements), [sdResult]);
+
+  // Derived safe fields for DevOps
+  const doDetectedStack = useMemo(() => toStringList(doResult?.detectedStack), [doResult]);
+  const doSteps = useMemo(() => toStringList(doResult?.deploymentSteps), [doResult]);
+  const doEnvVars = useMemo(() => toArray(doResult?.environmentVariables), [doResult]);
+  const doOptions = useMemo(
+    () => toArray(doResult?.deploymentOptions).filter((o) => o && typeof o === 'object'),
+    [doResult]
   );
 
-  if (error) return (
-    <div style={{ maxWidth: 600, margin: '4rem auto', textAlign: 'center' }}>
-      <div className="alert alert-error" style={{ justifyContent: 'center' }}><AlertCircle size={14} />{error}</div>
-      <Link to="/github" className="btn-secondary" style={{ display: 'inline-flex', marginTop: '1rem', gap: '0.375rem' }}><ArrowLeft size={13} />Back to repos</Link>
-    </div>
-  );
+  const safeRepoUrl = isSafeHttpUrl(repo?.repoUrl) ? repo.repoUrl : null;
+  const starCount = Number(repo?.stars) || 0;
+  const sdDone = Boolean(sdResult);
+  const doDone = Boolean(doResult);
+  const keyFileCount =
+    repo?.keyFiles && typeof repo.keyFiles === 'object' ? Object.keys(repo.keyFiles).length : 0;
+  const dirCount = toArray(repo?.structure?.dirs).length;
 
-  /* ── status badge helpers ── */
-  const sdDone = !!sdResult;
-  const doDone = !!doResult;
+  const hasAnyNonGreetingMessage = messages.some((m) => !m.isGreeting);
+
+  if (fetching) {
+    return (
+      <div style={{ maxWidth: 1200, margin: '0 auto' }}>
+        <LoadingSpinner message="Loading repository…" detail="Retrieving saved artifacts and context" />
+      </div>
+    );
+  }
+
+  if (error || !repo) {
+    return (
+      <div style={{ maxWidth: 640, margin: '3rem auto', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+        <ErrorMessage
+          message={error || 'Repository not found.'}
+          onRetry={() => loadRepo(repoId)}
+        />
+        <div>
+          <Link
+            to="/github"
+            className="btn-secondary"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem', textDecoration: 'none' }}
+          >
+            <ArrowLeft size={13} />
+            Back to GitHub Repositories
+          </Link>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div style={{ maxWidth: 1200, margin: '0 auto' }}>
-      {/* ── Header ── */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.25rem', flexWrap: 'wrap' }}>
-        <Link to="/github" style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', color: 'var(--text-3)', fontSize: '0.875rem', textDecoration: 'none', padding: '0.4rem 0.875rem', border: '1px solid var(--border)', borderRadius: 8, background: 'var(--bg-overlay)', flexShrink: 0, transition: 'all 0.15s' }}
-          onMouseEnter={e => { e.currentTarget.style.color = 'var(--text-2)'; e.currentTarget.style.borderColor = 'var(--border-hi)'; }}
-          onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-3)'; e.currentTarget.style.borderColor = 'var(--border)'; }}>
-          <ArrowLeft size={12} /> Back
-        </Link>
+      {/* Breadcrumb */}
+      <nav aria-label="Breadcrumb" style={{ marginBottom: '0.75rem' }}>
+        <ol
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.45rem',
+            listStyle: 'none',
+            padding: 0,
+            margin: 0,
+            fontSize: '0.78rem',
+            color: 'var(--text-3)',
+          }}
+        >
+          <li>
+            <Link
+              to="/github"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                color: 'var(--text-3)',
+                textDecoration: 'none',
+              }}
+            >
+              <ArrowLeft size={12} aria-hidden="true" />
+              GitHub Repositories
+            </Link>
+          </li>
+          <li aria-hidden="true" style={{ color: 'var(--text-4)' }}>
+            /
+          </li>
+          <li
+            aria-current="page"
+            style={{
+              color: 'var(--text-1)',
+              fontWeight: 600,
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.75rem',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {repo.fullName || repo.name}
+          </li>
+        </ol>
+      </nav>
 
-        <div style={{ width: 36, height: 36, background: 'rgba(124,58,237,0.1)', border: '1px solid rgba(124,58,237,0.2)', borderRadius: 10, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          <GitBranch size={16} color="#a78bfa" />
+      <PageHeader
+        eyebrow="Repository Workspace"
+        icon={GitBranch}
+        iconTone="ink"
+        title={repo.fullName || repo.name}
+        subtitle={
+          repo.description ||
+          'Review architecture components, container pipelines, and deployment guidance.'
+        }
+        actions={
+          <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+            {repo.language && <StackPill label={repo.language} />}
+            {starCount > 0 && (
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  fontSize: '0.78rem',
+                  fontFamily: 'var(--font-mono)',
+                  color: 'var(--text-2)',
+                  padding: '0.25rem 0.5rem',
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 8,
+                }}
+              >
+                <Star size={12} color="var(--yellow)" fill="var(--yellow)" aria-hidden="true" />
+                {starCount.toLocaleString()}
+              </span>
+            )}
+            {safeRepoUrl && (
+              <a
+                href={safeRepoUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-secondary"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '0.35rem',
+                  textDecoration: 'none',
+                }}
+              >
+                <ExternalLink size={12} aria-hidden="true" />
+                View on GitHub
+              </a>
+            )}
+          </div>
+        }
+      />
+
+      {/* Ready-state card when neither artifact exists yet (no silent auto-burn!) */}
+      {!sdDone && !doDone && !sdLoading && !doLoading && !autoGenerating && (
+        <div
+          style={{
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--accent-border)',
+            borderRadius: 12,
+            padding: '1.125rem 1.25rem',
+            marginBottom: '1.25rem',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '1rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.75rem', flex: '1 1 280px' }}>
+            <div
+              style={{
+                width: 36,
+                height: 36,
+                borderRadius: 9,
+                background: 'var(--accent-soft)',
+                border: '1px solid var(--accent-border)',
+                color: 'var(--accent)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              }}
+            >
+              <Layers size={17} aria-hidden="true" />
+            </div>
+            <div>
+              <p style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-1)' }}>
+                Repository indexed — ready to analyze
+              </p>
+              <p style={{ fontSize: '0.8rem', color: 'var(--text-3)', marginTop: '0.2rem', lineHeight: 1.5 }}>
+                Nothing has been generated yet
+                {dirCount > 0 || keyFileCount > 0
+                  ? ` (${dirCount} top-level ${dirCount === 1 ? 'directory' : 'directories'}, ${keyFileCount} key ${keyFileCount === 1 ? 'file' : 'files'} captured)`
+                  : ''}
+                . Generate both blueprints together or run either tab individually.
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleAutoGenerate}
+            className="btn-primary"
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '0.45rem',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            <Layers size={14} aria-hidden="true" />
+            Generate Design &amp; DevOps
+          </button>
         </div>
+      )}
 
-        <div style={{ flex: 1, minWidth: 0 }}>
-          <h1 style={{ fontSize: '1.25rem', fontWeight: 700, color: 'white', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{repo?.fullName}</h1>
-          {repo?.description && <p style={{ fontSize: '0.85rem', color: 'var(--text-4)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{repo.description}</p>}
-        </div>
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
-          {repo?.language && <Pill label={repo.language} />}
-          {repo?.stars > 0 && (
-            <span style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: '0.85rem', color: 'var(--text-3)' }}>
-              <Star size={12} color="#fbbf24" fill="#fbbf24" />{repo.stars}
-            </span>
-          )}
-          <a href={repo?.repoUrl} target="_blank" rel="noopener noreferrer" style={{ display: 'flex', alignItems: 'center', gap: 4, padding: '4px 10px', background: 'var(--bg-overlay)', border: '1px solid var(--border)', borderRadius: 8, color: 'var(--text-3)', fontSize: '0.7rem', textDecoration: 'none', transition: 'all 0.15s' }}
-            onMouseEnter={e => e.currentTarget.style.color = 'var(--text-1)'}
-            onMouseLeave={e => e.currentTarget.style.color = 'var(--text-3)'}>
-            <ExternalLink size={11} /> View on GitHub
-          </a>
-        </div>
-      </div>
-
-      {/* ── Generation status bar ── */}
-      {(sdLoading || doLoading) && (
-        <div style={{ background: 'rgba(124,58,237,0.07)', border: '1px solid rgba(124,58,237,0.2)', borderRadius: 12, padding: '0.75rem 1.25rem', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-          <span className="spinner spinner-sm" />
-          <div style={{ flex: 1 }}>
-            <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#a78bfa' }}>Auto-generating your repo analysis…</p>
-            <div style={{ display: 'flex', gap: '1rem', marginTop: '0.25rem' }}>
-              <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                {sdLoading ? <span className="spinner spinner-sm" style={{ width: 10, height: 10 }} /> : <CheckCircle size={10} color="#34d399" />}
+      {/* Active generation status bar */}
+      {(sdLoading || doLoading || autoGenerating) && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--accent-border)',
+            borderRadius: 12,
+            padding: '0.75rem 1.125rem',
+            marginBottom: '1.25rem',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.75rem',
+            flexWrap: 'wrap',
+          }}
+        >
+          <span className="spinner spinner-sm" aria-hidden="true" />
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <p style={{ fontSize: '0.825rem', fontWeight: 600, color: 'var(--text-1)' }}>
+              {autoGenerating
+                ? 'Generating System Design & DevOps blueprints…'
+                : sdLoading && doLoading
+                  ? 'Updating System Design and DevOps…'
+                  : sdLoading
+                    ? 'Generating System Design… previous output stays visible.'
+                    : 'Generating DevOps pipeline… previous output stays visible.'}
+            </p>
+            <div style={{ display: 'flex', gap: '1rem', marginTop: '0.2rem', flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  fontSize: '0.72rem',
+                  color: 'var(--text-3)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                {sdLoading ? (
+                  <span className="spinner spinner-sm" style={{ width: 10, height: 10 }} aria-hidden="true" />
+                ) : sdDone ? (
+                  <CheckCircle2 size={12} color="var(--green)" aria-hidden="true" />
+                ) : (
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: 'var(--text-4)',
+                      display: 'inline-block',
+                    }}
+                  />
+                )}
                 System Design
               </span>
-              <span style={{ fontSize: '0.7rem', color: 'var(--text-3)', display: 'flex', alignItems: 'center', gap: 4 }}>
-                {doLoading ? <span className="spinner spinner-sm" style={{ width: 10, height: 10 }} /> : <CheckCircle size={10} color="#34d399" />}
+              <span
+                style={{
+                  fontSize: '0.72rem',
+                  color: 'var(--text-3)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+              >
+                {doLoading ? (
+                  <span className="spinner spinner-sm" style={{ width: 10, height: 10 }} aria-hidden="true" />
+                ) : doDone ? (
+                  <CheckCircle2 size={12} color="var(--green)" aria-hidden="true" />
+                ) : (
+                  <span
+                    style={{
+                      width: 6,
+                      height: 6,
+                      borderRadius: '50%',
+                      background: 'var(--text-4)',
+                      display: 'inline-block',
+                    }}
+                  />
+                )}
                 DevOps Pipeline
               </span>
             </div>
           </div>
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            {sdDone && <span style={{ fontSize: '0.65rem', background: 'rgba(52,211,153,0.1)', border: '1px solid rgba(52,211,153,0.2)', color: '#34d399', padding: '2px 8px', borderRadius: 99 }}>Design ✓</span>}
-            {doDone && <span style={{ fontSize: '0.65rem', background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.2)', color: '#60a5fa', padding: '2px 8px', borderRadius: 99 }}>DevOps ✓</span>}
-          </div>
         </div>
       )}
 
-      {/* ── Tabs ── */}
-      <div style={{ display: 'flex', gap: '0.25rem', marginBottom: '1.25rem', borderBottom: '1px solid var(--border)', paddingBottom: 0 }}>
-        {TABS.map(({ key, label, icon: Icon, color }) => {
-          const done = key === 'design' ? sdDone : key === 'devops' ? doDone : true;
+      {/* Tab Bar */}
+      <div
+        role="tablist"
+        aria-label="Repository analysis views"
+        style={{
+          display: 'flex',
+          gap: '0.25rem',
+          marginBottom: '1.25rem',
+          borderBottom: '1px solid var(--border)',
+          overflowX: 'auto',
+        }}
+      >
+        {TABS.map(({ key, label, icon: Icon }, idx) => {
+          const isActive = tab === key;
+          const done = key === 'design' ? sdDone : key === 'devops' ? doDone : false;
           const loading = key === 'design' ? sdLoading : key === 'devops' ? doLoading : false;
+
           return (
-            <button key={key} onClick={() => setTab(key)}
-              style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.5rem 1rem', background: 'none', border: 'none', borderBottom: `2px solid ${tab === key ? color : 'transparent'}`, cursor: 'pointer', color: tab === key ? color : 'var(--text-3)', fontSize: '0.8125rem', fontWeight: tab === key ? 600 : 500, fontFamily: 'inherit', transition: 'all 0.15s', marginBottom: -1 }}>
-              {loading ? <span className="spinner spinner-sm" style={{ width: 12, height: 12 }} /> : <Icon size={13} />}
+            <button
+              key={key}
+              id={`tab-${key}`}
+              ref={(el) => {
+                tabRefs.current[key] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-controls={`panel-${key}`}
+              tabIndex={isActive ? 0 : -1}
+              onClick={() => handleSelectTab(key)}
+              onKeyDown={(e) => handleTabKeyDown(e, idx)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.45rem',
+                padding: '0.625rem 1rem',
+                background: 'none',
+                border: 'none',
+                borderBottom: `2px solid ${isActive ? 'var(--accent)' : 'transparent'}`,
+                color: isActive ? 'var(--text-1)' : 'var(--text-3)',
+                fontSize: '0.825rem',
+                fontWeight: isActive ? 600 : 500,
+                fontFamily: 'inherit',
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+                marginBottom: -1,
+              }}
+            >
+              {loading ? (
+                <span className="spinner spinner-sm" style={{ width: 12, height: 12 }} aria-hidden="true" />
+              ) : (
+                <Icon size={14} color={isActive ? 'var(--accent)' : 'currentColor'} aria-hidden="true" />
+              )}
               {label}
-              {done && !loading && key !== 'chat' && (
-                <span style={{ width: 6, height: 6, borderRadius: '50%', background: '#34d399', display: 'inline-block' }} />
+              {done && !loading && (
+                <span
+                  aria-label="Generated"
+                  style={{
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: 'var(--green)',
+                    display: 'inline-block',
+                  }}
+                />
               )}
             </button>
           );
         })}
       </div>
 
-      {/* ── SYSTEM DESIGN TAB ── */}
+      {/* ── SYSTEM DESIGN PANEL ── */}
       {tab === 'design' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {sdError && <div className="alert alert-error"><AlertCircle size={13} />{sdError}<button onClick={regenSD} style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: '0.75rem', textDecoration: 'underline' }}>Retry</button></div>}
+        <div
+          id="panel-design"
+          role="tabpanel"
+          aria-labelledby="tab-design"
+          style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
+        >
+          {sdError && (
+            <ErrorMessage
+              message={sdError}
+              onRetry={regenSD}
+              onDismiss={() => setSdError('')}
+            />
+          )}
 
-          {sdLoading && (
-            <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 16, padding: '3rem', textAlign: 'center' }}>
-              <span className="spinner spinner-lg" style={{ display: 'block', margin: '0 auto 1rem' }} />
-              <p style={{ color: 'var(--text-3)', fontSize: '0.875rem' }}>Analyzing repository architecture…</p>
+          {sdLoading && !sdResult && (
+            <div
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+              }}
+            >
+              <LoadingSpinner
+                message="Analyzing repository architecture…"
+                detail="Mapping modules, tech stack, scalability notes, and system diagram"
+              />
             </div>
           )}
 
-          {!sdLoading && !sdResult && !sdError && (
-            <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 16, padding: '3rem', textAlign: 'center' }}>
-              <div style={{ width: 52, height: 52, background: 'rgba(167,139,250,0.1)', border: '1px solid rgba(167,139,250,0.2)', borderRadius: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem' }}>
-                <Network size={22} color="#a78bfa" />
+          {!sdLoading && !sdResult && (
+            <div
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                padding: '3rem 1.5rem',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  width: 48,
+                  height: 48,
+                  background: 'var(--bg-muted)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  margin: '0 auto 1rem',
+                  color: 'var(--text-2)',
+                }}
+              >
+                <Network size={22} aria-hidden="true" />
               </div>
-              <p style={{ fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.5rem' }}>Generate System Design</p>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-3)', marginBottom: '1.5rem' }}>AI will analyze the repository and produce a full architecture diagram</p>
-              <button onClick={regenSD} className="btn-primary" style={{ display: 'inline-flex', gap: '0.5rem' }}>
-                <Sparkles size={14} /> Generate Architecture
-              </button>
+              <p style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-1)' }}>
+                No system design generated yet
+              </p>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-3)', margin: '0.4rem auto 1.25rem', maxWidth: 420, lineHeight: 1.55 }}>
+                Analyze the captured file tree and key files to produce an architecture overview, component breakdown, scalability notes, and Mermaid diagram.
+              </p>
+              <div style={{ display: 'inline-flex', gap: '0.625rem', flexWrap: 'wrap', justifyContent: 'center' }}>
+                <button
+                  type="button"
+                  onClick={regenSD}
+                  disabled={sdLoading || autoGenerating}
+                  className="btn-primary"
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
+                >
+                  <Network size={14} aria-hidden="true" />
+                  Generate Architecture
+                </button>
+              </div>
             </div>
           )}
 
           {sdResult && (
             <>
-              {/* Detected Stack */}
-              {sdResult.detectedStack?.length > 0 && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.125rem 1.25rem' }}>
-                  {sLabel('Detected Stack')}
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem' }}>
-                    {sdResult.detectedStack.map(s => <Pill key={s} label={s} />)}
+              {/* Title & Overview */}
+              {(sdResult.title || sdResult.overview || sdDetectedStack.length > 0) && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      justifyContent: 'space-between',
+                      gap: '1rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <div style={{ flex: '1 1 320px', minWidth: 0 }}>
+                      <SectionLabel>Architecture Summary</SectionLabel>
+                      {typeof sdResult.title === 'string' && sdResult.title.trim() && (
+                        <h2
+                          style={{
+                            fontSize: '1.15rem',
+                            fontWeight: 700,
+                            color: 'var(--text-1)',
+                            fontFamily: 'var(--font-display)',
+                            marginBottom: '0.5rem',
+                          }}
+                        >
+                          {sdResult.title}
+                        </h2>
+                      )}
+                      {typeof sdResult.overview === 'string' && sdResult.overview.trim() && (
+                        <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.7 }}>
+                          {sdResult.overview}
+                        </p>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={regenSD}
+                      disabled={sdLoading || autoGenerating}
+                      className="btn-secondary"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.4rem',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {sdLoading ? (
+                        <>
+                          <span className="spinner spinner-sm" aria-hidden="true" />
+                          Regenerating…
+                        </>
+                      ) : (
+                        <>
+                          <RefreshCw size={13} aria-hidden="true" />
+                          Regenerate
+                        </>
+                      )}
+                    </button>
                   </div>
-                </div>
-              )}
 
-              {/* Overview */}
-              {sdResult.overview && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  {sLabel('Overview')}
-                  <p style={{ fontSize: '0.875rem', color: 'var(--text-2)', lineHeight: 1.7 }}>{sdResult.overview}</p>
-                </div>
-              )}
-
-              {/* Components */}
-              {sdResult.components?.length > 0 && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  {sLabel('Architecture Components')}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))', gap: '0.625rem' }}>
-                    {sdResult.components.map((c, i) => (
-                      <div key={i} style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', borderRadius: 10, padding: '0.875rem' }}>
-                        <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.25rem' }}>{c.name}</p>
-                        <p style={{ fontSize: '0.6rem', color: '#a78bfa', textTransform: 'uppercase', letterSpacing: '0.05em', fontWeight: 700, marginBottom: '0.5rem' }}>{c.type}</p>
-                        <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', lineHeight: 1.5 }}>{c.description}</p>
-                        {c.technology && <code style={{ display: 'inline-block', marginTop: '0.375rem', fontSize: '0.675rem', color: '#fbbf24', background: 'rgba(0,0,0,0.3)', padding: '1px 6px', borderRadius: 5, fontFamily: 'monospace' }}>{c.technology}</code>}
+                  {sdDetectedStack.length > 0 && (
+                    <div style={{ marginTop: '1rem', paddingTop: '1rem', borderTop: '1px solid var(--border-sub)' }}>
+                      <SectionLabel>Detected Stack</SectionLabel>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                        {sdDetectedStack.map((item, idx) => (
+                          <StackPill key={`${item}-${idx}`} label={item} tone="accent" />
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Tech Stack + Improvements */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '1rem' }}>
-                {sdResult.techStack && Object.keys(sdResult.techStack).length > 0 && (
-                  <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                    {sLabel('Tech Stack')}
-                    {Object.entries(sdResult.techStack).map(([layer, techs]) => (
-                      <div key={layer} style={{ marginBottom: '0.75rem' }}>
-                        <p style={{ fontSize: '0.6rem', fontWeight: 700, color: 'var(--text-4)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.375rem' }}>{layer}</p>
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
-                          {(techs || []).map(t => <span key={t} style={{ fontSize: '0.7rem', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.08)', color: 'var(--text-2)', padding: '2px 8px', borderRadius: 8, fontWeight: 500 }}>{t}</span>)}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                )}
-
-                {sdResult.improvements?.length > 0 && (
-                  <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                    {sLabel('Improvement Suggestions')}
-                    <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem', margin: 0, padding: 0, listStyle: 'none' }}>
-                      {sdResult.improvements.map((imp, i) => (
-                        <li key={i} style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-start' }}>
-                          <div style={{ width: 18, height: 18, borderRadius: '50%', background: 'rgba(167,139,250,0.12)', border: '1px solid rgba(167,139,250,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 1 }}>
-                            <div style={{ width: 5, height: 5, borderRadius: '50%', background: '#a78bfa' }} />
-                          </div>
-                          <span style={{ fontSize: '0.775rem', color: 'var(--text-2)', lineHeight: 1.55 }}>{imp}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-
-              {/* Detailed Explanation */}
-              {sdResult.detailedExplanation && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem', marginBottom: '1.25rem' }}>
-                  {sLabel('Architecture Deep Dive')}
-                  <div style={{ fontSize: '0.9rem', color: 'var(--text-2)', lineHeight: 1.8, whiteSpace: 'pre-wrap' }}>
-                    {sdResult.detailedExplanation}
-                  </div>
-                </div>
+                    </div>
+                  )}
+                </section>
               )}
 
               {/* Mermaid Diagram */}
-              {sdResult.mermaidDiagram && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-                    {sLabel('Architecture Diagram')}
-                    <CopyBtn text={sdResult.mermaidDiagram} label="Copy Mermaid" />
+              {typeof sdResult.mermaidDiagram === 'string' && sdResult.mermaidDiagram.trim() && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.75rem',
+                      marginBottom: '0.75rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <p
+                      style={{
+                        fontSize: '0.66rem',
+                        fontWeight: 700,
+                        color: 'var(--text-3)',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.09em',
+                      }}
+                    >
+                      Architecture Diagram
+                    </p>
+                    <CopyButton text={sdResult.mermaidDiagram} label="Copy Mermaid" size={13} />
                   </div>
-                  {diagramErr ? (
-                    <div className="alert alert-error" style={{ flexDirection: 'column', alignItems: 'flex-start' }}>
-                      <p>Diagram render failed. Raw source:</p>
-                      <pre style={{ fontSize: '0.7rem', color: '#94a3b8', overflowX: 'auto', fontFamily: 'monospace', marginTop: '0.5rem', whiteSpace: 'pre-wrap' }}>{sdResult.mermaidDiagram}</pre>
-                    </div>
-                  ) : (
-                    <div ref={mermaidRef} style={{ background: '#0d0f1c', borderRadius: 12, padding: '1rem', overflowX: 'auto', display: 'flex', justifyContent: 'center' }} />
+                  <MermaidDiagram
+                    source={sdResult.mermaidDiagram}
+                    title={sdResult.title || `${repo.fullName || 'Repository'} Architecture`}
+                    height={460}
+                    showEditorLink
+                  />
+                </section>
+              )}
+
+              {/* Components */}
+              {sdComponents.length > 0 && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <SectionLabel>Architecture Components</SectionLabel>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                      gap: '0.75rem',
+                    }}
+                  >
+                    {sdComponents.map((comp, idx) => (
+                      <div
+                        key={`${comp.name || 'comp'}-${idx}`}
+                        style={{
+                          background: 'var(--bg-elevated)',
+                          border: '1px solid var(--border)',
+                          borderRadius: 10,
+                          padding: '0.9rem',
+                        }}
+                      >
+                        <p style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--text-1)' }}>
+                          {comp.name || `Component ${idx + 1}`}
+                        </p>
+                        {comp.type && (
+                          <p
+                            style={{
+                              fontSize: '0.62rem',
+                              color: 'var(--accent)',
+                              textTransform: 'uppercase',
+                              letterSpacing: '0.06em',
+                              fontWeight: 700,
+                              marginTop: '0.2rem',
+                              marginBottom: '0.45rem',
+                            }}
+                          >
+                            {comp.type}
+                          </p>
+                        )}
+                        {comp.description && (
+                          <p style={{ fontSize: '0.775rem', color: 'var(--text-3)', lineHeight: 1.55 }}>
+                            {comp.description}
+                          </p>
+                        )}
+                        {comp.technology && (
+                          <code
+                            style={{
+                              display: 'inline-block',
+                              marginTop: '0.5rem',
+                              fontSize: '0.7rem',
+                              color: 'var(--text-2)',
+                              background: 'var(--bg-muted)',
+                              border: '1px solid var(--border)',
+                              padding: '2px 7px',
+                              borderRadius: 6,
+                              fontFamily: 'var(--font-mono)',
+                            }}
+                          >
+                            {comp.technology}
+                          </code>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {/* Tech Stack + Scalability Notes + Improvements */}
+              {(sdTechStackEntries.length > 0 ||
+                sdScalabilityNotes.length > 0 ||
+                sdImprovements.length > 0) && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+                    gap: '1rem',
+                  }}
+                >
+                  {sdTechStackEntries.length > 0 && (
+                    <section
+                      style={{
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 12,
+                        padding: '1.25rem',
+                      }}
+                    >
+                      <SectionLabel>Tech Stack by Layer</SectionLabel>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>
+                        {sdTechStackEntries.map(([layer, techs]) => (
+                          <div key={layer}>
+                            <p
+                              style={{
+                                fontSize: '0.64rem',
+                                fontWeight: 700,
+                                color: 'var(--text-4)',
+                                textTransform: 'uppercase',
+                                letterSpacing: '0.07em',
+                                marginBottom: '0.35rem',
+                              }}
+                            >
+                              {layer}
+                            </p>
+                            {techs.length > 0 ? (
+                              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+                                {techs.map((t, idx) => (
+                                  <StackPill key={`${layer}-${t}-${idx}`} label={t} />
+                                ))}
+                              </div>
+                            ) : (
+                              <p style={{ fontSize: '0.75rem', color: 'var(--text-4)' }}>None specified</p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </section>
+                  )}
+
+                  {sdScalabilityNotes.length > 0 && (
+                    <section
+                      style={{
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 12,
+                        padding: '1.25rem',
+                      }}
+                    >
+                      <SectionLabel>Scalability Notes</SectionLabel>
+                      <ul
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.625rem',
+                          margin: 0,
+                          padding: 0,
+                          listStyle: 'none',
+                        }}
+                      >
+                        {sdScalabilityNotes.map((note, idx) => (
+                          <li key={idx} style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start' }}>
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: '50%',
+                                background: 'var(--teal)',
+                                marginTop: 7,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-2)', lineHeight: 1.55 }}>
+                              {note}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
+                  )}
+
+                  {sdImprovements.length > 0 && (
+                    <section
+                      style={{
+                        background: 'var(--bg-surface)',
+                        border: '1px solid var(--border)',
+                        borderRadius: 12,
+                        padding: '1.25rem',
+                      }}
+                    >
+                      <SectionLabel>Improvement Suggestions</SectionLabel>
+                      <ul
+                        style={{
+                          display: 'flex',
+                          flexDirection: 'column',
+                          gap: '0.625rem',
+                          margin: 0,
+                          padding: 0,
+                          listStyle: 'none',
+                        }}
+                      >
+                        {sdImprovements.map((imp, idx) => (
+                          <li key={idx} style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start' }}>
+                            <span
+                              aria-hidden="true"
+                              style={{
+                                width: 6,
+                                height: 6,
+                                borderRadius: '50%',
+                                background: 'var(--accent)',
+                                marginTop: 7,
+                                flexShrink: 0,
+                              }}
+                            />
+                            <span style={{ fontSize: '0.8rem', color: 'var(--text-2)', lineHeight: 1.55 }}>
+                              {imp}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </section>
                   )}
                 </div>
               )}
 
-              <button onClick={regenSD} disabled={sdLoading} className="btn-secondary" style={{ display: 'inline-flex', gap: '0.5rem', alignSelf: 'flex-start' }}>
-                <Sparkles size={13} /> Regenerate
-              </button>
+              {/* Detailed Explanation */}
+              {typeof sdResult.detailedExplanation === 'string' &&
+                sdResult.detailedExplanation.trim() && (
+                  <section
+                    style={{
+                      background: 'var(--bg-surface)',
+                      border: '1px solid var(--border)',
+                      borderRadius: 12,
+                      padding: '1.25rem',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '0.75rem',
+                        marginBottom: '0.75rem',
+                        flexWrap: 'wrap',
+                      }}
+                    >
+                      <p
+                        style={{
+                          fontSize: '0.66rem',
+                          fontWeight: 700,
+                          color: 'var(--text-3)',
+                          textTransform: 'uppercase',
+                          letterSpacing: '0.09em',
+                        }}
+                      >
+                        Architecture Deep Dive
+                      </p>
+                      <CopyButton text={sdResult.detailedExplanation} label="Copy" size={13} />
+                    </div>
+                    <SafeMarkdown content={sdResult.detailedExplanation} />
+                  </section>
+                )}
             </>
           )}
         </div>
       )}
 
-      {/* ── DEVOPS TAB ── */}
+      {/* ── DEVOPS PANEL ── */}
       {tab === 'devops' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
-          {doError && <div className="alert alert-error"><AlertCircle size={13} />{doError}<button onClick={regenDO} style={{ marginLeft: 'auto', background: 'none', border: 'none', color: '#f87171', cursor: 'pointer', fontSize: '0.75rem', textDecoration: 'underline' }}>Retry</button></div>}
+        <div
+          id="panel-devops"
+          role="tabpanel"
+          aria-labelledby="tab-devops"
+          style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}
+        >
+          {doError && (
+            <ErrorMessage
+              message={doError}
+              onRetry={regenDO}
+              onDismiss={() => setDoError('')}
+            />
+          )}
 
-          {doLoading && (
-            <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 16, padding: '3rem', textAlign: 'center' }}>
-              <span className="spinner spinner-lg" style={{ display: 'block', margin: '0 auto 1rem' }} />
-              <p style={{ color: 'var(--text-3)', fontSize: '0.875rem' }}>Generating Dockerfile, CI/CD pipeline, and deployment config…</p>
+          {doLoading && !doResult && (
+            <div
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+              }}
+            >
+              <LoadingSpinner
+                message="Generating DevOps pipeline…"
+                detail="Building Dockerfile, docker-compose.yml, CI/CD workflow, and deployment guide"
+              />
             </div>
           )}
 
-          {!doLoading && !doResult && !doError && (
-            <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 16, padding: '3rem', textAlign: 'center' }}>
-              <div style={{ width: 52, height: 52, background: 'rgba(96,165,250,0.1)', border: '1px solid rgba(96,165,250,0.2)', borderRadius: 14, display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 1rem' }}>
-                <Container size={22} color="#60a5fa" />
+          {!doLoading && !doResult && (
+            <div
+              style={{
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                borderRadius: 12,
+                padding: '3rem 1.5rem',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  width: 48,
+                  height: 48,
+                  background: 'var(--bg-muted)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 12,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  margin: '0 auto 1rem',
+                  color: 'var(--text-2)',
+                }}
+              >
+                <Container size={22} aria-hidden="true" />
               </div>
-              <p style={{ fontWeight: 600, color: 'var(--text-1)', marginBottom: '0.5rem' }}>Generate DevOps Pipeline</p>
-              <p style={{ fontSize: '0.8rem', color: 'var(--text-3)', marginBottom: '1.5rem' }}>AI generates Dockerfile, docker-compose, CI/CD pipeline and deployment guide</p>
-              <button onClick={regenDO} className="btn-primary" style={{ display: 'inline-flex', gap: '0.5rem' }}>
-                <Container size={14} /> Generate Pipeline
+              <p style={{ fontWeight: 700, fontSize: '0.95rem', color: 'var(--text-1)' }}>
+                No DevOps pipeline generated yet
+              </p>
+              <p style={{ fontSize: '0.82rem', color: 'var(--text-3)', margin: '0.4rem auto 1.25rem', maxWidth: 420, lineHeight: 1.55 }}>
+                Generate a production-ready Dockerfile, docker-compose setup, GitHub Actions workflow, environment variable checklist, and deployment guide.
+              </p>
+              <button
+                type="button"
+                onClick={regenDO}
+                disabled={doLoading || autoGenerating}
+                className="btn-primary"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}
+              >
+                <Container size={14} aria-hidden="true" />
+                Generate Pipeline
               </button>
             </div>
           )}
 
           {doResult && (
             <>
+              {/* Detected Stack + Regenerate header */}
+              <section
+                style={{
+                  background: 'var(--bg-surface)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 12,
+                  padding: '1.125rem 1.25rem',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '1rem',
+                  flexWrap: 'wrap',
+                }}
+              >
+                <div style={{ flex: '1 1 260px', minWidth: 0 }}>
+                  <SectionLabel>Detected Stack</SectionLabel>
+                  {doDetectedStack.length > 0 ? (
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
+                      {doDetectedStack.map((item, idx) => (
+                        <StackPill key={`${item}-${idx}`} label={item} tone="teal" />
+                      ))}
+                    </div>
+                  ) : (
+                    <p style={{ fontSize: '0.8rem', color: 'var(--text-3)' }}>
+                      {repo.language || 'Stack details inferred from repository files.'}
+                    </p>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={regenDO}
+                  disabled={doLoading || autoGenerating}
+                  className="btn-secondary"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '0.4rem',
+                    flexShrink: 0,
+                  }}
+                >
+                  {doLoading ? (
+                    <>
+                      <span className="spinner spinner-sm" aria-hidden="true" />
+                      Regenerating…
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw size={13} aria-hidden="true" />
+                      Regenerate
+                    </>
+                  )}
+                </button>
+              </section>
+
               {/* Deployment Steps */}
-              {doResult.deploymentSteps?.length > 0 && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  {sLabel('Deployment Steps')}
-                  <ol style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem', margin: 0, padding: 0, listStyle: 'none' }}>
-                    {doResult.deploymentSteps.map((step, i) => (
-                      <li key={i} style={{ display: 'flex', gap: '0.75rem', alignItems: 'flex-start' }}>
-                        <div style={{ width: 22, height: 22, borderRadius: '50%', background: 'rgba(96,165,250,0.12)', border: '1px solid rgba(96,165,250,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: '0.6rem', fontWeight: 700, color: '#60a5fa', marginTop: 1 }}>{i + 1}</div>
-                        <span style={{ fontSize: '0.8rem', color: 'var(--text-2)', lineHeight: 1.55 }}>{step}</span>
+              {doSteps.length > 0 && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <SectionLabel>Deployment Steps</SectionLabel>
+                  <ol
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.625rem',
+                      margin: 0,
+                      padding: 0,
+                      listStyle: 'none',
+                    }}
+                  >
+                    {doSteps.map((step, idx) => (
+                      <li key={idx} style={{ display: 'flex', gap: '0.7rem', alignItems: 'flex-start' }}>
+                        <span
+                          style={{
+                            width: 22,
+                            height: 22,
+                            borderRadius: '50%',
+                            background: 'var(--blue-soft)',
+                            border: '1px solid color-mix(in srgb, var(--blue) 28%, transparent)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            flexShrink: 0,
+                            fontSize: '0.66rem',
+                            fontWeight: 700,
+                            fontFamily: 'var(--font-mono)',
+                            color: 'var(--blue)',
+                            marginTop: 1,
+                          }}
+                        >
+                          {idx + 1}
+                        </span>
+                        <span style={{ fontSize: '0.825rem', color: 'var(--text-2)', lineHeight: 1.6 }}>
+                          {step}
+                        </span>
                       </li>
                     ))}
                   </ol>
-                </div>
+                </section>
               )}
 
-              <CodeBlock title="Dockerfile" code={doResult.dockerfile} lang="dockerfile" defaultOpen={true} />
-              <CodeBlock title="docker-compose.yml" code={doResult.dockerCompose} lang="yaml" defaultOpen={true} />
-              <CodeBlock title=".github/workflows/ci-cd.yml" code={doResult.githubActionsYaml} lang="yaml" defaultOpen={true} />
+              {/* Config Artifacts */}
+              {doResult.dockerfile && (
+                <CodeBlock
+                  title="Dockerfile"
+                  filename="Dockerfile"
+                  language="dockerfile"
+                  code={doResult.dockerfile}
+                  collapsible
+                  defaultOpen
+                  showDownload
+                />
+              )}
+              {doResult.dockerCompose && (
+                <CodeBlock
+                  title="docker-compose.yml"
+                  filename="docker-compose.yml"
+                  language="yaml"
+                  code={doResult.dockerCompose}
+                  collapsible
+                  defaultOpen
+                  showDownload
+                />
+              )}
+              {doResult.githubActionsYaml && (
+                <CodeBlock
+                  title=".github/workflows/ci-cd.yml"
+                  filename="ci-cd.yml"
+                  language="yaml"
+                  code={doResult.githubActionsYaml}
+                  collapsible
+                  defaultOpen
+                  showDownload
+                />
+              )}
 
-              {/* Env Vars */}
-              {doResult.environmentVariables?.length > 0 && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  {sLabel('Required Environment Variables')}
+              {/* Environment Variables */}
+              {doEnvVars.length > 0 && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <SectionLabel>Required Environment Variables</SectionLabel>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.5rem' }}>
-                    {doResult.environmentVariables.map((env, i) => (
-                      <div key={i} style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', background: 'var(--bg-overlay)', border: '1px solid var(--border)', borderRadius: 8, padding: '0.625rem 0.875rem' }}>
-                        <code style={{ fontSize: '0.775rem', color: '#a78bfa', fontFamily: 'monospace', fontWeight: 600, flexShrink: 0 }}>{env.key || env.name}</code>
-                        <span style={{ fontSize: '0.75rem', color: 'var(--text-3)', flex: 1 }}>{env.description}</span>
-                        {env.required && <span style={{ fontSize: '0.6rem', background: 'rgba(239,68,68,0.1)', border: '1px solid rgba(239,68,68,0.2)', color: '#f87171', padding: '1px 6px', borderRadius: 99, fontWeight: 700, flexShrink: 0 }}>required</span>}
-                      </div>
-                    ))}
+                    {doEnvVars.map((env, idx) => {
+                      const isObj = env && typeof env === 'object';
+                      const keyName = isObj ? env.key || env.name || `VAR_${idx + 1}` : String(env);
+                      const desc = isObj ? env.description : '';
+                      const isRequired = isObj && Boolean(env.required);
+
+                      return (
+                        <div
+                          key={`${keyName}-${idx}`}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '0.75rem',
+                            flexWrap: 'wrap',
+                            background: 'var(--bg-elevated)',
+                            border: '1px solid var(--border)',
+                            borderRadius: 8,
+                            padding: '0.625rem 0.875rem',
+                          }}
+                        >
+                          <code
+                            style={{
+                              fontSize: '0.775rem',
+                              color: 'var(--text-1)',
+                              background: 'var(--bg-muted)',
+                              border: '1px solid var(--border)',
+                              padding: '1px 7px',
+                              borderRadius: 5,
+                              fontFamily: 'var(--font-mono)',
+                              fontWeight: 600,
+                              flexShrink: 0,
+                            }}
+                          >
+                            {keyName}
+                          </code>
+                          {desc && (
+                            <span style={{ fontSize: '0.78rem', color: 'var(--text-3)', flex: '1 1 180px' }}>
+                              {desc}
+                            </span>
+                          )}
+                          {isRequired && (
+                            <span
+                              style={{
+                                marginLeft: 'auto',
+                                fontSize: '0.64rem',
+                                background: 'var(--red-soft)',
+                                border: '1px solid color-mix(in srgb, var(--red) 28%, transparent)',
+                                color: 'var(--red)',
+                                padding: '2px 7px',
+                                borderRadius: 99,
+                                fontWeight: 700,
+                                flexShrink: 0,
+                              }}
+                            >
+                              required
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
+                </section>
               )}
 
               {/* Deployment Options */}
-              {doResult.deploymentOptions?.length > 0 && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  {sLabel('Deployment Options')}
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(180px, 1fr))', gap: '0.625rem' }}>
-                    {doResult.deploymentOptions.map((opt, i) => (
-                      <div key={i} style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', borderRadius: 10, padding: '0.875rem' }}>
-                        <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#60a5fa', marginBottom: '0.375rem' }}>{opt.platform}</p>
-                        {opt.description && <p style={{ fontSize: '0.75rem', color: 'var(--text-3)', lineHeight: 1.5 }}>{opt.description}</p>}
-                        {opt.steps?.length > 0 && (
-                          <ul style={{ marginTop: '0.5rem', paddingLeft: '1rem' }}>
-                            {opt.steps.map((s, j) => <li key={j} style={{ fontSize: '0.7rem', color: 'var(--text-3)', lineHeight: 1.6 }}>{s}</li>)}
-                          </ul>
-                        )}
-                      </div>
-                    ))}
+              {doOptions.length > 0 && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <SectionLabel>Deployment Options</SectionLabel>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                      gap: '0.75rem',
+                    }}
+                  >
+                    {doOptions.map((opt, idx) => {
+                      const optSteps = toStringList(opt.steps);
+                      return (
+                        <div
+                          key={`${opt.platform || 'opt'}-${idx}`}
+                          style={{
+                            background: 'var(--bg-elevated)',
+                            border: '1px solid var(--border)',
+                            borderRadius: 10,
+                            padding: '0.9rem',
+                          }}
+                        >
+                          <p style={{ fontSize: '0.84rem', fontWeight: 600, color: 'var(--blue)' }}>
+                            {opt.platform || `Option ${idx + 1}`}
+                          </p>
+                          {opt.description && (
+                            <p style={{ fontSize: '0.775rem', color: 'var(--text-3)', marginTop: '0.3rem', lineHeight: 1.55 }}>
+                              {opt.description}
+                            </p>
+                          )}
+                          {opt.cost && (
+                            <p style={{ fontSize: '0.72rem', color: 'var(--green)', fontWeight: 600, marginTop: '0.4rem' }}>
+                              {opt.cost}
+                            </p>
+                          )}
+                          {optSteps.length > 0 && (
+                            <ol style={{ marginTop: '0.55rem', paddingLeft: '1.1rem', color: 'var(--text-2)' }}>
+                              {optSteps.map((step, sIdx) => (
+                                <li key={sIdx} style={{ fontSize: '0.74rem', lineHeight: 1.55, marginBottom: '0.2rem' }}>
+                                  {step}
+                                </li>
+                              ))}
+                            </ol>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                </div>
-              )}
-              
-              {/* Deployment Guide */}
-              {doResult.deploymentGuide && (
-                <div style={{ background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 14, padding: '1.25rem' }}>
-                  {sLabel('How to Deploy')}
-                  <div style={{ fontSize: '0.85rem', color: 'var(--text-2)', lineHeight: 1.7, whiteSpace: 'pre-wrap' }}>
-                    {doResult.deploymentGuide}
-                  </div>
-                </div>
+                </section>
               )}
 
-              <button onClick={regenDO} disabled={doLoading} className="btn-secondary" style={{ display: 'inline-flex', gap: '0.5rem', alignSelf: 'flex-start' }}>
-                <Sparkles size={13} /> Regenerate
-              </button>
+              {/* Deployment Guide */}
+              {typeof doResult.deploymentGuide === 'string' && doResult.deploymentGuide.trim() && (
+                <section
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderRadius: 12,
+                    padding: '1.25rem',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '0.75rem',
+                      marginBottom: '0.75rem',
+                      flexWrap: 'wrap',
+                    }}
+                  >
+                    <p
+                      style={{
+                        fontSize: '0.66rem',
+                        fontWeight: 700,
+                        color: 'var(--text-3)',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.09em',
+                      }}
+                    >
+                      How to Deploy
+                    </p>
+                    <CopyButton text={doResult.deploymentGuide} label="Copy Guide" size={13} />
+                  </div>
+                  <SafeMarkdown content={doResult.deploymentGuide} />
+                </section>
+              )}
             </>
           )}
         </div>
       )}
 
-      {/* ── DEPLOY CHAT TAB ── */}
+      {/* ── DEPLOY CHAT PANEL ── */}
       {tab === 'chat' && (
-        <div style={{ display: 'flex', flexDirection: 'column', height: 'calc(100vh - 16rem)' }}>
+        <div
+          id="panel-chat"
+          role="tabpanel"
+          aria-labelledby="tab-chat"
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            height: 'calc(100vh - 17rem)',
+            minHeight: 420,
+          }}
+        >
+          {/* Chat toolbar */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              marginBottom: '0.625rem',
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.75rem', color: 'var(--text-3)' }}>
+              <span
+                aria-hidden="true"
+                style={{
+                  width: 7,
+                  height: 7,
+                  borderRadius: '50%',
+                  background: 'var(--green)',
+                  display: 'inline-block',
+                }}
+              />
+              Context loaded for <strong style={{ color: 'var(--text-2)', fontFamily: 'var(--font-mono)', fontSize: '0.72rem' }}>{repo.fullName || repo.name}</strong>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleClearChat}
+              disabled={!hasAnyNonGreetingMessage && !chatLoading && !chatError}
+              className="btn-secondary"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '0.35rem',
+                padding: '0.35rem 0.75rem',
+                fontSize: '0.75rem',
+              }}
+            >
+              <RotateCcw size={12} aria-hidden="true" />
+              Clear Chat
+            </button>
+          </div>
+
           {/* Messages */}
-          <div style={{ flex: 1, overflowY: 'auto', background: 'var(--bg-elevated)', border: '1px solid var(--border)', borderRadius: 16, padding: '1.25rem', display: 'flex', flexDirection: 'column', gap: '1rem', marginBottom: '0.75rem' }}>
-            {messages.map((msg, i) => <MessageBubble key={i} message={msg} />)}
+          <div
+            role="log"
+            aria-live="polite"
+            aria-label="Deploy Assistant conversation"
+            style={{
+              flex: 1,
+              overflowY: 'auto',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              borderRadius: 12,
+              padding: '1.25rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '1rem',
+              marginBottom: '0.75rem',
+            }}
+          >
+            {messages.map((msg) => (
+              <div key={msg.id} style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
+                <MessageBubble message={msg} />
+                {msg.failed && (
+                  <div
+                    role="alert"
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'flex-end',
+                      gap: '0.5rem',
+                      fontSize: '0.75rem',
+                      color: 'var(--red)',
+                      paddingRight: '0.25rem',
+                    }}
+                  >
+                    <AlertCircle size={12} aria-hidden="true" />
+                    <span>{msg.errorText || 'Failed to deliver message.'}</span>
+                    <button
+                      type="button"
+                      onClick={() => sendMessage(msg.content, msg.id)}
+                      disabled={chatLoading}
+                      className="btn-secondary"
+                      style={{
+                        padding: '0.2rem 0.6rem',
+                        fontSize: '0.72rem',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '0.3rem',
+                      }}
+                    >
+                      <RefreshCw size={11} aria-hidden="true" />
+                      Retry
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+
             {chatLoading && (
-              <div style={{ display: 'flex', gap: '0.75rem' }}>
-                <div style={{ width: 28, height: 28, borderRadius: '50%', background: 'rgba(52,211,153,0.12)', border: '1px solid rgba(52,211,153,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '0.65rem', fontWeight: 700, color: '#34d399', flexShrink: 0 }}>AI</div>
-                <div style={{ background: 'var(--bg-overlay)', border: '1px solid var(--border)', borderRadius: '16px 16px 16px 4px', padding: '0.75rem 1rem', display: 'flex', gap: '0.375rem', alignItems: 'center' }}>
-                  {[0,1,2].map(j => <span key={j} style={{ width: 7, height: 7, borderRadius: '50%', background: '#34d399', opacity: 0.6, display: 'block', animation: 'bounce 1s infinite', animationDelay: `${j*0.15}s` }} />)}
+              <div style={{ display: 'flex', gap: '0.75rem', alignItems: 'center' }}>
+                <div
+                  style={{
+                    width: 28,
+                    height: 28,
+                    borderRadius: '50%',
+                    background: 'var(--bg-muted)',
+                    border: '1px solid var(--border)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    color: 'var(--text-2)',
+                    flexShrink: 0,
+                  }}
+                >
+                  <MessageSquare size={12} aria-hidden="true" />
+                </div>
+                <div
+                  style={{
+                    background: 'var(--bg-elevated)',
+                    border: '1px solid var(--border)',
+                    borderRadius: '4px 12px 12px 12px',
+                    padding: '0.6rem 0.9rem',
+                    display: 'inline-flex',
+                    gap: '0.5rem',
+                    alignItems: 'center',
+                    color: 'var(--text-3)',
+                    fontSize: '0.8rem',
+                  }}
+                >
+                  <span className="spinner spinner-sm" aria-hidden="true" />
+                  Drafting response…
                 </div>
               </div>
             )}
             <div ref={bottomRef} />
-            <style>{`@keyframes bounce{0%,80%,100%{transform:translateY(0)}40%{transform:translateY(-6px)}}`}</style>
           </div>
 
-          {/* Suggestions */}
-          {messages.length <= 1 && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', marginBottom: '0.75rem' }}>
-              {SUGGESTIONS.map(s => <button key={s} onClick={() => sendMessage(s)} className="chip">{s}</button>)}
+          {/* Starter Suggestions */}
+          {!hasAnyNonGreetingMessage && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem', marginBottom: '0.75rem' }}>
+              {SUGGESTIONS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  onClick={() => sendMessage(prompt)}
+                  disabled={chatLoading}
+                  className="chip"
+                >
+                  {prompt}
+                </button>
+              ))}
             </div>
           )}
 
-          {chatError && <div className="alert alert-error" style={{ marginBottom: '0.5rem' }}><AlertCircle size={13} />{chatError}</div>}
+          {chatError && (
+            <div style={{ marginBottom: '0.5rem' }}>
+              <ErrorMessage message={chatError} onDismiss={() => setChatError('')} />
+            </div>
+          )}
 
-          {/* Input */}
-          <div style={{ display: 'flex', gap: '0.625rem' }}>
-            <textarea ref={inputRef} value={input} onChange={e => setInput(e.target.value)}
-              onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); } }}
-              placeholder="Ask about deployment, Docker, CI/CD… (Enter to send)" rows={2}
-              className="input" style={{ flex: 1, resize: 'none', lineHeight: 1.5 }} />
-            <button onClick={() => sendMessage()} disabled={chatLoading || !input.trim()} className="btn-primary"
-              style={{ width: 44, height: 44, borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, alignSelf: 'flex-end', padding: 0 }}>
-              <Send size={16} />
-            </button>
+          {/* Composer */}
+          <div>
+            <label htmlFor="deploy-chat-input" style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-4)', marginBottom: '0.3rem' }}>
+              Press Enter to send, Shift+Enter for newline
+            </label>
+            <div style={{ display: 'flex', gap: '0.625rem', alignItems: 'flex-end' }}>
+              <textarea
+                id="deploy-chat-input"
+                ref={inputRef}
+                value={chatInput}
+                onChange={(e) => setChatInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    sendMessage();
+                  }
+                }}
+                maxLength={MAX_CHAT_LENGTH}
+                placeholder="Ask about deployment, Docker, CI/CD, or environment setup…"
+                rows={2}
+                className="input"
+                style={{ flex: 1, resize: 'none', lineHeight: 1.5 }}
+              />
+              <button
+                type="button"
+                onClick={() => sendMessage()}
+                disabled={chatLoading || !chatInput.trim()}
+                aria-label="Send message"
+                className="btn-primary"
+                style={{
+                  width: 44,
+                  height: 44,
+                  borderRadius: 10,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  flexShrink: 0,
+                  padding: 0,
+                }}
+              >
+                <Send size={16} aria-hidden="true" />
+              </button>
+            </div>
+            {chatInput.length > 1600 && (
+              <p
+                style={{
+                  fontSize: '0.7rem',
+                  color: chatInput.length >= MAX_CHAT_LENGTH ? 'var(--red)' : 'var(--text-4)',
+                  textAlign: 'right',
+                  marginTop: '0.25rem',
+                  fontFamily: 'var(--font-mono)',
+                }}
+              >
+                {chatInput.length}/{MAX_CHAT_LENGTH}
+              </p>
+            )}
           </div>
         </div>
       )}

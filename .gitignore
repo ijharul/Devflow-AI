@@ -3,6 +3,15 @@ node_modules/
 .env
 **/.env
 .env.local
+**/.env.local
+.env.production
+**/.env.production
+.env.development
+**/.env.development
+.env.*.local
+**/.env.*.local
+!.env.example
+!**/.env.example
 dist/
 **/dist/
 build/

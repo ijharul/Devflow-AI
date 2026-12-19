@@ -1,78 +1,213 @@
-import { Sparkles, Send, Lightbulb } from 'lucide-react';
+import { useId } from 'react';
+import { Compass, Send, Lightbulb } from 'lucide-react';
+
+const MAX_CHARS = 500;
 
 const EXAMPLES = [
-  'Chat app like WhatsApp',
-  'URL shortener like Bitly',
-  'Video streaming like YouTube',
-  'E-commerce like Amazon',
-  'Ride sharing like Uber',
+  {
+    label: 'Real-time chat app',
+    prompt: 'Design a real-time chat app like WhatsApp',
+  },
+  {
+    label: 'URL shortener',
+    prompt: 'Design a URL shortener like Bitly',
+  },
+  {
+    label: 'Video streaming platform',
+    prompt: 'Design a video streaming platform like YouTube',
+  },
+  {
+    label: 'E-commerce platform',
+    prompt: 'Design an e-commerce platform like Amazon',
+  },
+  {
+    label: 'Ride-sharing service',
+    prompt: 'Design a ride-sharing service like Uber',
+  },
 ];
 
+function getShortcutHint() {
+  if (typeof navigator === 'undefined') return 'Ctrl+↵';
+  const platform = navigator.platform || navigator.userAgent || '';
+  return /mac|iphone|ipad|ipod/i.test(platform) ? '⌘↵' : 'Ctrl+↵';
+}
+
 export default function PromptInput({ value, onChange, onSubmit, loading }) {
-  const charPct = Math.round((value.length / 500) * 100);
+  const inputId = useId();
+  const counterId = useId();
+  const safeValue = typeof value === 'string' ? value : '';
+  const charPct = Math.min(100, Math.max(0, Math.round((safeValue.length / MAX_CHARS) * 100)));
+  const shortcutHint = getShortcutHint();
+  const canSubmit = !loading && safeValue.trim().length > 0;
+
+  const meterColor =
+    charPct >= 95 ? 'var(--red)' : charPct > 80 ? 'var(--yellow)' : 'var(--accent)';
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (canSubmit && typeof onSubmit === 'function') {
+        onSubmit();
+      }
+    }
+  };
 
   return (
     <div className="section" style={{ marginBottom: '1.5rem' }}>
       {/* Header row */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '1rem' }}>
-        <div style={{ width: 28, height: 28, background: 'rgba(167,139,250,0.12)', border: '1px solid rgba(167,139,250,0.2)', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Sparkles size={13} color="#a78bfa" />
-        </div>
-        <span style={{ fontSize: '0.8125rem', fontWeight: 600, color: 'var(--text-2)' }}>Describe your system</span>
-        <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-          <div style={{ width: 60, height: 3, background: 'var(--border)', borderRadius: 99, overflow: 'hidden' }}>
-            <div style={{ height: '100%', width: `${charPct}%`, background: charPct > 80 ? '#fbbf24' : 'var(--accent)', borderRadius: 99, transition: 'width 0.2s' }} />
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: '0.625rem',
+          marginBottom: '0.875rem',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.55rem' }}>
+          <div
+            aria-hidden="true"
+            style={{
+              width: 28,
+              height: 28,
+              background: 'var(--accent-soft)',
+              border: '1px solid var(--accent-border)',
+              borderRadius: 'var(--radius-sm)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              color: 'var(--accent)',
+              flexShrink: 0,
+            }}
+          >
+            <Compass size={14} strokeWidth={2} />
           </div>
-          <span style={{ fontSize: '0.68rem', color: 'var(--text-4)', fontVariantNumeric: 'tabular-nums' }}>{value.length}/500</span>
+          <label
+            htmlFor={inputId}
+            className="eyebrow"
+            style={{
+              color: 'var(--text-1)',
+              cursor: 'pointer',
+              letterSpacing: '0.07em',
+            }}
+          >
+            Describe your system
+          </label>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+          <div
+            aria-hidden="true"
+            style={{
+              width: 64,
+              height: 4,
+              background: 'var(--bg-muted)',
+              border: '1px solid var(--border-sub)',
+              borderRadius: 99,
+              overflow: 'hidden',
+            }}
+          >
+            <div
+              style={{
+                height: '100%',
+                width: `${charPct}%`,
+                background: meterColor,
+                borderRadius: 99,
+                transition: 'width 0.18s ease, background-color 0.18s ease',
+              }}
+            />
+          </div>
+          <span
+            id={counterId}
+            style={{
+              fontSize: '0.7rem',
+              fontFamily: 'var(--font-mono)',
+              color: charPct >= 95 ? 'var(--red)' : 'var(--text-4)',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {safeValue.length}/{MAX_CHARS}
+          </span>
         </div>
       </div>
 
       <textarea
-        value={value}
-        onChange={e => onChange(e.target.value)}
-        onKeyDown={e => e.key === 'Enter' && (e.ctrlKey || e.metaKey) && onSubmit()}
-        placeholder="e.g. Design a real-time chat application like WhatsApp with message delivery, user presence, media sharing and group chats..."
-        maxLength={500}
+        id={inputId}
+        aria-describedby={counterId}
+        value={safeValue}
+        onChange={(e) => typeof onChange === 'function' && onChange(e.target.value)}
+        onKeyDown={handleKeyDown}
+        placeholder="e.g. Design a real-time chat application with message delivery receipts, user presence, media sharing, and group chats..."
+        maxLength={MAX_CHARS}
         rows={4}
-        className="input"
-        style={{ marginBottom: '1rem', lineHeight: 1.7 }}
+        className="textarea"
+        style={{ marginBottom: '1rem', width: '100%', lineHeight: 1.65 }}
       />
 
-      {/* Examples */}
+      {/* Example prompts */}
       <div style={{ marginBottom: '1.25rem' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', marginBottom: '0.625rem' }}>
-          <Lightbulb size={11} color="var(--text-4)" />
-          <span style={{ fontSize: '0.68rem', color: 'var(--text-4)', fontWeight: 600, textTransform: 'uppercase', letterSpacing: '0.08em' }}>Quick examples</span>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.375rem',
+            marginBottom: '0.55rem',
+          }}
+        >
+          <Lightbulb size={12} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
+          <span className="eyebrow">Quick examples</span>
         </div>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem' }}>
-          {EXAMPLES.map(ex => (
-            <button key={ex} onClick={() => onChange(`Design a ${ex}`)} className="chip"
-              style={{ fontSize: '0.7rem' }}>
-              {ex}
-            </button>
-          ))}
+          {EXAMPLES.map((example) => {
+            const isSelected = safeValue.trim() === example.prompt;
+            return (
+              <button
+                key={example.label}
+                type="button"
+                onClick={() => typeof onChange === 'function' && onChange(example.prompt)}
+                className={`chip${isSelected ? ' active' : ''}`}
+              >
+                {example.label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
       <button
-        onClick={onSubmit}
-        disabled={loading || !value.trim()}
-        className="btn-primary"
-        style={{ width: '100%', padding: '0.8rem', fontSize: '0.9rem' }}
+        type="button"
+        onClick={() => canSubmit && typeof onSubmit === 'function' && onSubmit()}
+        disabled={!canSubmit}
+        aria-busy={Boolean(loading)}
+        className="btn-accent"
+        style={{ width: '100%', padding: '0.78rem 1rem', fontSize: '0.875rem' }}
       >
         {loading ? (
           <>
-            <div style={{ width: 16, height: 16, border: '2px solid rgba(255,255,255,0.25)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />
-            Generating architecture…
+            <span className="spinner spinner-sm" aria-hidden="true" />
+            <span>Generating architecture…</span>
           </>
         ) : (
           <>
-            <Send size={15} />
-            Generate Architecture
-            <span style={{ fontSize: '0.65rem', opacity: 0.5, fontWeight: 400, marginLeft: 4 }}>Ctrl+Enter</span>
+            <Send size={14} aria-hidden="true" />
+            <span>Generate Architecture</span>
+            <kbd
+              style={{
+                fontSize: '0.68rem',
+                fontFamily: 'var(--font-mono)',
+                opacity: 0.78,
+                fontWeight: 500,
+                marginLeft: 4,
+                padding: '1px 5px',
+                borderRadius: 'var(--radius-xs)',
+                border: '1px solid currentColor',
+              }}
+            >
+              {shortcutHint}
+            </kbd>
           </>
         )}
-        <style>{`@keyframes spin { to { transform: rotate(360deg); } }`}</style>
       </button>
     </div>
   );

@@ -1,52 +1,137 @@
 import axios from 'axios';
+import { API_BASE_URL } from '../utils/apiBase';
 
-const isDev = import.meta.env.DEV;
+const TOKEN_KEY = 'devflow_token';
+const USER_KEY = 'devflow_user';
+const CACHE_TTL = 60_000;
+const MAX_CACHE_SIZE = 200;
+
+const EXEMPT_PATH_EXACT = new Set(['/login', '/register', '/auth/callback', '/reset-password']);
+const EXEMPT_REQUEST_PATHS = ['/auth/login', '/auth/register', '/auth/reset-password', '/auth/forgot-password'];
+
 const apiClient = axios.create({
-  baseURL: isDev ? '/api' : (import.meta.env.VITE_API_URL || '/api'),
+  baseURL: API_BASE_URL,
   headers: { 'Content-Type': 'application/json' },
   timeout: 90000,
 });
 
-/* ── In-memory GET cache ──────────────────────────────────── */
+/* ── In-memory GET cache (TTL + insertion-order FIFO) ───────── */
 const cache = new Map();
-const CACHE_TTL = 60_000; // 1 minute
 
-function cacheKey(config) {
-  return `${config.url}?${config.params ? new URLSearchParams(config.params).toString() : ''}`;
+function serializeParams(params) {
+  if (!params) return '';
+  if (typeof URLSearchParams !== 'undefined' && params instanceof URLSearchParams) {
+    const pairs = [];
+    for (const [key, value] of params.entries()) {
+      pairs.push([key, value]);
+    }
+    pairs.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    return new URLSearchParams(pairs).toString();
+  }
+  if (typeof params === 'string') return params;
+
+  const sp = new URLSearchParams();
+  const keys = Object.keys(params).sort();
+  for (const key of keys) {
+    const value = params[key];
+    if (value === undefined || value === null) continue;
+    if (Array.isArray(value)) {
+      for (const item of value) {
+        if (item !== undefined && item !== null) {
+          sp.append(key, String(item));
+        }
+      }
+    } else {
+      sp.append(key, String(value));
+    }
+  }
+  return sp.toString();
+}
+
+function cacheKey(url = '', params) {
+  const query = serializeParams(params);
+  return query ? `${url}?${query}` : String(url);
 }
 
 function getCache(key) {
   const entry = cache.get(key);
   if (!entry) return null;
-  if (Date.now() - entry.ts > CACHE_TTL) { cache.delete(key); return null; }
+  if (Date.now() - entry.ts > CACHE_TTL) {
+    cache.delete(key);
+    return null;
+  }
   return entry.data;
 }
 
 function setCache(key, data) {
+  if (cache.has(key)) cache.delete(key);
   cache.set(key, { data, ts: Date.now() });
-  if (cache.size > 200) {
-    const oldest = [...cache.entries()].sort((a, b) => a[1].ts - b[1].ts)[0];
-    if (oldest) cache.delete(oldest[0]);
+  while (cache.size > MAX_CACHE_SIZE) {
+    const oldestKey = cache.keys().next().value;
+    cache.delete(oldestKey);
   }
 }
 
-export function invalidateCache(urlPrefix) {
+export function invalidateCache(urlPrefix = '') {
   for (const key of cache.keys()) {
-    if (key.startsWith(urlPrefix)) cache.delete(key);
+    if (key.startsWith(urlPrefix)) {
+      cache.delete(key);
+    }
   }
+}
+
+export function clearCache() {
+  cache.clear();
+}
+
+function safeGetToken() {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(TOKEN_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeClearSession() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.removeItem(TOKEN_KEY);
+      localStorage.removeItem(USER_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted environments
+  }
+}
+
+function hasAuthorizationHeader(headers) {
+  if (!headers) return false;
+  if (typeof headers.has === 'function') {
+    return headers.has('Authorization') || headers.has('authorization');
+  }
+  return Object.keys(headers).some(
+    (key) => key.toLowerCase() === 'authorization' && headers[key] !== undefined && headers[key] !== null
+  );
+}
+
+function isExemptLocation(pathname) {
+  if (!pathname) return false;
+  if (EXEMPT_PATH_EXACT.has(pathname)) return true;
+  return pathname.startsWith('/reset-password/');
+}
+
+function isExemptRequestUrl(url) {
+  if (!url) return false;
+  return EXEMPT_REQUEST_PATHS.some((path) => url.includes(path));
 }
 
 /* ── Request interceptor ────────────────────────────────────── */
 apiClient.interceptors.request.use((config) => {
-  const token = localStorage.getItem('devflow_token');
-  if (token) config.headers.Authorization = `Bearer ${token}`;
-
-  if (config.method === 'get' && config.cache !== false) {
-    const key = cacheKey(config);
-    const cached = getCache(key);
-    if (cached) {
-      config._cached = true;
-      config._cachedData = cached;
+  const token = safeGetToken();
+  if (token && !hasAuthorizationHeader(config.headers)) {
+    if (config.headers && typeof config.headers.set === 'function') {
+      config.headers.set('Authorization', `Bearer ${token}`);
+    } else {
+      config.headers = { ...config.headers, Authorization: `Bearer ${token}` };
     }
   }
   return config;
@@ -55,44 +140,55 @@ apiClient.interceptors.request.use((config) => {
 /* ── Response interceptor ───────────────────────────────────── */
 apiClient.interceptors.response.use(
   (res) => {
-    if (res.config.method === 'get' && res.config.cache !== false) {
-      setCache(cacheKey(res.config), res);
+    const method = (res.config?.method || 'get').toLowerCase();
+    if (method === 'get' && res.config?.cache !== false) {
+      setCache(cacheKey(res.config.url, res.config.params), res);
     }
     return res;
   },
   (err) => {
-    if (err.config?._cached) {
-      return Promise.resolve(err.config._cachedData);
-    }
-
+    const status = err.response?.status;
+    const data = err.response?.data;
     const message =
-      err.response?.data?.message ||
-      err.response?.data?.errors?.[0]?.msg ||
+      data?.message ||
+      data?.errors?.[0]?.msg ||
+      data?.errors?.[0]?.message ||
+      data?.error ||
       err.message ||
       'Something went wrong';
 
-    if (err.response?.status === 401) {
-      localStorage.removeItem('devflow_token');
-      localStorage.removeItem('devflow_user');
-      if (window.location.pathname !== '/login' && !err.config.url.includes('/auth/login')) {
-        window.location.href = '/login';
+    if (status === 401) {
+      safeClearSession();
+      clearCache();
+      if (typeof window !== 'undefined') {
+        const pathname = window.location.pathname;
+        const reqUrl = err.config?.url || '';
+        if (!isExemptLocation(pathname) && !isExemptRequestUrl(reqUrl)) {
+          window.location.href = '/login';
+        }
       }
     }
 
-    return Promise.reject(new Error(message));
+    const apiError = new Error(message);
+    apiError.status = status;
+    apiError.code = data?.code || err.code;
+    apiError.data = data;
+    apiError.details = data?.errors || data?.details;
+    apiError.response = err.response;
+
+    return Promise.reject(apiError);
   }
 );
 
-/* Wrap get to support short-circuit on cache hit */
+/* ── Short-circuit GET cache wrapper ────────────────────────── */
 const _get = apiClient.get.bind(apiClient);
 apiClient.get = (url, config = {}) => {
-  const token = localStorage.getItem('devflow_token');
-  const headers = token ? { Authorization: `Bearer ${token}` } : {};
-  const merged = { ...config, headers: { ...headers, ...config.headers } };
-  const key = `${url}?${merged.params ? new URLSearchParams(merged.params).toString() : ''}`;
-  const cached = getCache(key);
-  if (cached && config.cache !== false) return Promise.resolve(cached);
-  return _get(url, { ...merged, cache: config.cache });
+  if (config.cache !== false) {
+    const key = cacheKey(url, config.params);
+    const cached = getCache(key);
+    if (cached) return Promise.resolve(cached);
+  }
+  return _get(url, config);
 };
 
 export default apiClient;

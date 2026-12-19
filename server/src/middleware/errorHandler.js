@@ -1,14 +1,28 @@
-const errorHandler = (err, req, res, _next) => {
+const errorHandler = (err, req, res, next) => {
+  if (res.headersSent) {
+    return next(err);
+  }
+
   // ── express-validator errors array ────────────────────────────────────────
   // express-validator does not throw — controllers call next(err) manually, or
   // a downstream middleware may pass a synthetic error object with an errors
-  // array attached.
-  if (Array.isArray(err.errors) && err.errors.length > 0) {
+  // array attached. Exclude Mongoose ValidationError and JS AggregateError.
+  if (
+    Array.isArray(err.errors) &&
+    err.errors.length > 0 &&
+    err.name !== 'ValidationError' &&
+    err.name !== 'AggregateError'
+  ) {
     return res.status(400).json({
       success: false,
       message: 'Validation failed',
       errors: err.errors.map((e) => ({ field: e.path || e.param, message: e.msg })),
     });
+  }
+
+  // ── Malformed JSON request body ───────────────────────────────────────────
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ success: false, message: 'Invalid JSON payload' });
   }
 
   // ── Mongoose duplicate-key error (e.g. unique email index) ───────────────
@@ -45,22 +59,24 @@ const errorHandler = (err, req, res, _next) => {
   }
 
   // ── Generic fallback ──────────────────────────────────────────────────────
-  const statusCode = err.statusCode || 500;
+  const statusCode = err.statusCode || err.status || 500;
+  const isDevelopment = process.env.NODE_ENV === 'development';
 
-  // Don't leak internals in production
-  const message =
-    process.env.NODE_ENV === 'production' && statusCode === 500
-      ? 'Internal server error'
-      : err.message || 'Something went wrong';
-
-  if (process.env.NODE_ENV !== 'production') {
+  // Always log 5xx server-side; log other errors in development
+  if (statusCode >= 500 || isDevelopment) {
     console.error(`[error] ${req.method} ${req.originalUrl} →`, err);
   }
+
+  // Fail closed: expose raw 500 details and stack only in development
+  const message =
+    statusCode >= 500 && !isDevelopment
+      ? 'Internal server error'
+      : err.message || 'Something went wrong';
 
   res.status(statusCode).json({
     success: false,
     message,
-    ...(process.env.NODE_ENV !== 'production' && { stack: err.stack }),
+    ...(isDevelopment && { stack: err.stack }),
   });
 };
 

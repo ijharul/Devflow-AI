@@ -4,8 +4,7 @@ const connectDB = async () => {
   const uri = process.env.MONGODB_URI;
 
   if (!uri) {
-    console.error('[db] MONGODB_URI is not defined in environment variables');
-    process.exit(1);
+    throw new Error('MONGODB_URI is not defined in environment variables');
   }
 
   try {
@@ -13,9 +12,10 @@ const connectDB = async () => {
       serverSelectionTimeoutMS: 5000,
     });
     console.log(`[db] MongoDB connected: ${conn.connection.host}`);
+    return conn;
   } catch (err) {
     console.error(`[db] Connection failed: ${err.message}`);
-    process.exit(1);
+    throw err;
   }
 };
 

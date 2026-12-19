@@ -1,11 +1,27 @@
-import { useState } from 'react';
+import { useState, useRef, useCallback } from 'react';
+import { Code2, Send, RotateCcw, Undo2 } from 'lucide-react';
 import apiClient from '../api/apiClient';
+import { useToast } from '../context/ToastContext';
+import PageHeader from '../components/common/PageHeader';
 import AnalysisOutput from '../components/CodeAnalyzer/AnalysisOutput';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import ErrorMessage from '../components/common/ErrorMessage';
-import { Code2, Send } from 'lucide-react';
+
+const MAX_CODE_LENGTH = 10000;
+const NEAR_LIMIT_THRESHOLD = 9000;
 
 const LANGS = ['JavaScript', 'TypeScript', 'Python', 'Java', 'Go', 'Rust', 'C++', 'PHP'];
+
+const PLACEHOLDERS = {
+  JavaScript: '// Paste JavaScript code here...',
+  TypeScript: '// Paste TypeScript code here...',
+  Python: '# Paste Python code here...',
+  Java: '// Paste Java code here...',
+  Go: '// Paste Go code here...',
+  Rust: '// Paste Rust code here...',
+  'C++': '// Paste C++ code here...',
+  PHP: '<?php\n// Paste PHP code here...',
+};
 
 const SAMPLE = `const express = require('express');
 const mongoose = require('mongoose');
@@ -32,65 +48,366 @@ app.post('/register', async (req, res) => {
 app.listen(3000);`;
 
 export default function CodeAnalyzer() {
+  const toast = useToast();
   const [code, setCode] = useState('');
   const [language, setLanguage] = useState('');
   const [result, setResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [undoSnapshot, setUndoSnapshot] = useState(null);
 
-  const handle = async () => {
-    if (!code.trim()) return;
-    setLoading(true); setError(''); setResult(null);
+  const textareaRef = useRef(null);
+
+  const handleAnalyze = useCallback(async () => {
+    const trimmed = code.trim();
+    if (!trimmed || loading) return;
+    if (code.length > MAX_CODE_LENGTH) {
+      setError(`Code exceeds the ${MAX_CODE_LENGTH.toLocaleString()} character limit.`);
+      return;
+    }
+
+    setLoading(true);
+    setError('');
+    setUndoSnapshot(null);
+
     try {
       const { data } = await apiClient.post('/code/analyze', { code, language });
-      setResult(data.data);
-    } catch (err) { setError(err.message); }
-    finally { setLoading(false); }
+      setResult(data?.data ?? null);
+    } catch (err) {
+      setError(err?.message || 'Failed to analyze code. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  }, [code, language, loading]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    handleAnalyze();
   };
 
+  const handleLoadSample = () => {
+    if (code.trim() && code !== SAMPLE) {
+      setUndoSnapshot({ code, language });
+    } else {
+      setUndoSnapshot(null);
+    }
+    setCode(SAMPLE);
+    setLanguage('JavaScript');
+    setError('');
+    toast.info('Loaded JavaScript sample');
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
+  const handleUndoSample = () => {
+    if (!undoSnapshot) return;
+    setCode(undoSnapshot.code);
+    setLanguage(undoSnapshot.language);
+    setUndoSnapshot(null);
+    toast.info('Previous draft restored');
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
+  const handleClear = () => {
+    setCode('');
+    setError('');
+    setResult(null);
+    setUndoSnapshot(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
+  };
+
+  const handleKeyDown = (e) => {
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      const target = e.currentTarget;
+      const start = target.selectionStart;
+      const end = target.selectionEnd;
+      const selectedLength = end - start;
+      if (code.length + 2 - selectedLength > MAX_CODE_LENGTH) return;
+
+      const updated = `${code.slice(0, start)}  ${code.slice(end)}`;
+      setCode(updated);
+
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.selectionStart = start + 2;
+          textareaRef.current.selectionEnd = start + 2;
+        }
+      });
+      return;
+    }
+
+    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      if (code.trim() && !loading) {
+        handleAnalyze();
+      }
+    }
+  };
+
+  const placeholder =
+    PLACEHOLDERS[language] || '// Paste source code here to review architecture and structure...';
+
+  const counterColor =
+    code.length >= MAX_CODE_LENGTH
+      ? 'var(--red)'
+      : code.length >= NEAR_LIMIT_THRESHOLD
+        ? 'var(--yellow)'
+        : 'var(--text-3)';
+
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem' }}>
-        <div style={{ width: 40, height: 40, background: 'rgba(251,146,60,0.12)', border: '1px solid rgba(251,146,60,0.2)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Code2 size={18} color="#fb923c" />
-        </div>
-        <div>
-          <h1 style={{ fontSize: '1.125rem', fontWeight: 700, color: 'white' }}>Code → Architecture Analyzer</h1>
-          <p style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>Paste code to get architecture breakdown, components, and improvement suggestions</p>
-        </div>
-      </div>
+    <div style={{ maxWidth: 1120, margin: '0 auto' }}>
+      <PageHeader
+        eyebrow="REVIEW"
+        icon={Code2}
+        iconTone="accent"
+        title="Code Architecture Review"
+        subtitle="Paste source code to inspect structure, components, and concrete improvements."
+      />
 
-      <div className="code-card">
-        {/* Toolbar */}
-        <div className="code-toolbar">
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
-            {LANGS.map(lang => (
-              <button key={lang} onClick={() => setLanguage(language === lang ? '' : lang)} className={`chip${language === lang ? ' active' : ''}`}>{lang}</button>
-            ))}
+      <form onSubmit={handleSubmit}>
+        <div
+          className="card"
+          style={{
+            overflow: 'hidden',
+            background: 'var(--bg-surface)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-lg)',
+          }}
+        >
+          {/* Toolbar */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+              padding: '0.75rem 1rem',
+              background: 'var(--bg-muted)',
+              borderBottom: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', flexWrap: 'wrap' }}>
+              <span
+                id="code-language-label"
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.6875rem',
+                  fontWeight: 600,
+                  color: 'var(--text-3)',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.08em',
+                }}
+              >
+                Language
+              </span>
+              <div
+                role="group"
+                aria-labelledby="code-language-label"
+                style={{ display: 'flex', flexWrap: 'wrap', gap: '0.35rem' }}
+              >
+                {LANGS.map((lang) => {
+                  const active = language === lang;
+                  return (
+                    <button
+                      key={lang}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setLanguage(active ? '' : lang)}
+                      style={{
+                        padding: '0.28rem 0.65rem',
+                        fontSize: '0.75rem',
+                        fontWeight: active ? 600 : 500,
+                        fontFamily: 'var(--font-sans)',
+                        borderRadius: 'var(--radius-sm)',
+                        border: `1px solid ${active ? 'var(--accent-border)' : 'var(--border)'}`,
+                        background: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                        color: active ? 'var(--accent)' : 'var(--text-2)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {lang}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+              {undoSnapshot && (
+                <button
+                  type="button"
+                  onClick={handleUndoSample}
+                  className="btn-ghost"
+                  style={{ padding: '0.35rem 0.625rem', fontSize: '0.75rem' }}
+                >
+                  <Undo2 size={13} />
+                  Undo sample
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleLoadSample}
+                className="btn-secondary"
+                style={{ padding: '0.35rem 0.75rem', fontSize: '0.75rem' }}
+              >
+                Load sample
+              </button>
+            </div>
           </div>
-          <button onClick={() => setCode(SAMPLE)} className="btn-secondary" style={{ padding: '0.3rem 0.75rem', flexShrink: 0 }}>Load sample</button>
-        </div>
 
-        {/* Editor */}
-        <div style={{ position: 'relative', background: '#060810' }}>
-          <textarea value={code} onChange={e => setCode(e.target.value)} placeholder="// Paste your code here..." rows={16} maxLength={10000}
-            style={{ width: '100%', background: 'transparent', border: 'none', outline: 'none', padding: '1.25rem', color: '#94a3b8', fontSize: '0.8rem', fontFamily: "'JetBrains Mono','Fira Code',ui-monospace,monospace", resize: 'none', lineHeight: 1.7 }} />
-          <span style={{ position: 'absolute', bottom: 10, right: 14, fontSize: '0.65rem', color: 'var(--text-4)', fontFamily: 'monospace' }}>{code.length}/10,000</span>
-        </div>
+          {/* Code input header & textarea */}
+          <div style={{ padding: '0.75rem 1rem 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem' }}>
+            <label
+              htmlFor="code-review-input"
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '0.6875rem',
+                fontWeight: 600,
+                color: 'var(--text-3)',
+                textTransform: 'uppercase',
+                letterSpacing: '0.08em',
+              }}
+            >
+              Source code
+            </label>
+            <span
+              style={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '0.6875rem',
+                color: 'var(--text-4)',
+              }}
+            >
+              {language || 'Auto-detect'}
+            </span>
+          </div>
 
-        {/* Footer */}
-        <div style={{ padding: '0.875rem 1rem', borderTop: '1px solid #1e2136', background: '#0d0e1c' }}>
-          <button onClick={handle} disabled={loading || !code.trim()}
-            style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: 'linear-gradient(135deg, #c2410c, #b45309)', color: 'white', fontWeight: 600, fontSize: '0.8125rem', border: 'none', borderRadius: 8, padding: '0.5625rem 1.25rem', cursor: loading || !code.trim() ? 'not-allowed' : 'pointer', opacity: loading || !code.trim() ? 0.45 : 1, boxShadow: '0 2px 12px rgba(194,65,12,0.3)', transition: 'opacity 0.15s' }}>
-            {loading ? <><div style={{ width: 14, height: 14, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />Analyzing...</> : <><Send size={13} />Analyze Architecture</>}
-            <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-          </button>
-        </div>
-      </div>
+          <textarea
+            ref={textareaRef}
+            id="code-review-input"
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={placeholder}
+            rows={16}
+            maxLength={MAX_CODE_LENGTH}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            style={{
+              width: '100%',
+              display: 'block',
+              background: 'var(--bg-surface)',
+              color: 'var(--text-1)',
+              border: 'none',
+              outline: 'none',
+              padding: '0.75rem 1rem 1rem',
+              fontSize: '0.8125rem',
+              fontFamily: 'var(--font-mono)',
+              lineHeight: 1.7,
+              resize: 'vertical',
+              minHeight: 280,
+            }}
+          />
 
-      {loading && <LoadingSpinner message="Analyzing code architecture..." />}
-      <ErrorMessage message={error} />
-      {!loading && result && <AnalysisOutput data={result} />}
+          {/* Clean non-overlapping footer bar */}
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '0.75rem',
+              flexWrap: 'wrap',
+              padding: '0.75rem 1rem',
+              background: 'var(--bg-muted)',
+              borderTop: '1px solid var(--border)',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.875rem', flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.75rem',
+                  color: counterColor,
+                }}
+              >
+                {code.length.toLocaleString()} / {MAX_CODE_LENGTH.toLocaleString()}
+              </span>
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.6875rem',
+                  color: 'var(--text-4)',
+                }}
+              >
+                Tab: 2 spaces · Ctrl/Cmd+Enter: review
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+              <button
+                type="button"
+                onClick={handleClear}
+                disabled={loading || (!code && !result && !error)}
+                className="btn-secondary"
+              >
+                <RotateCcw size={13} />
+                Clear
+              </button>
+              <button
+                type="submit"
+                disabled={loading || !code.trim()}
+                className="btn-primary"
+              >
+                {loading ? (
+                  <>
+                    <span className="spinner spinner-sm" aria-hidden="true" />
+                    Analyzing...
+                  </>
+                ) : (
+                  <>
+                    <Send size={13} />
+                    Analyze Architecture
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      </form>
+
+      {loading && (
+        <LoadingSpinner
+          message="Reviewing code architecture..."
+          detail="Inspecting structure, components, and trade-offs"
+        />
+      )}
+
+      {error && (
+        <ErrorMessage
+          message={error}
+          onRetry={code.trim() ? handleAnalyze : undefined}
+          onDismiss={() => setError('')}
+        />
+      )}
+
+      {result && (
+        <div
+          aria-busy={loading}
+          style={{
+            opacity: loading ? 0.65 : 1,
+            transition: 'opacity 0.15s ease',
+          }}
+        >
+          <AnalysisOutput data={result} />
+        </div>
+      )}
     </div>
   );
 }

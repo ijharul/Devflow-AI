@@ -1,119 +1,399 @@
-import { useState } from 'react';
+import { useState, useMemo, useCallback } from 'react';
+import { Container, Send, Download, RotateCcw, Copy, Check } from 'lucide-react';
 import apiClient from '../api/apiClient';
+import { useToast } from '../context/ToastContext';
+import { sanitizeFilename, downloadTextFile } from '../utils/download';
+import { useClipboard } from '../utils/useClipboard';
+import PageHeader from '../components/common/PageHeader';
 import PipelineOutput from '../components/DevOps/PipelineOutput';
 import LoadingSpinner from '../components/common/LoadingSpinner';
 import ErrorMessage from '../components/common/ErrorMessage';
-import { Container, Send, Download } from 'lucide-react';
-
-const downloadFile = (content, filename, mimeType = 'text/plain') => {
-  const blob = new Blob([content], { type: mimeType });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url; a.download = filename;
-  a.click(); URL.revokeObjectURL(url);
-};
-
-const downloadAll = (data) => {
-  if (data.dockerfile) { setTimeout(() => downloadFile(data.dockerfile, 'Dockerfile'), 0); }
-  if (data.dockerCompose) { setTimeout(() => downloadFile(data.dockerCompose, 'docker-compose.yml', 'text/yaml'), 200); }
-  if (data.githubActionsYaml) { setTimeout(() => downloadFile(data.githubActionsYaml, 'ci-cd.yml', 'text/yaml'), 400); }
-};
 
 const APP_TYPES = [
-  { label: 'MERN', desc: 'MongoDB + Express + React + Node' },
-  { label: 'Node.js', desc: 'Express REST API' },
-  { label: 'React', desc: 'Vite / CRA frontend' },
-  { label: 'Next.js', desc: 'Full-stack React' },
+  { label: 'MERN', desc: 'MongoDB, Express, React, Node' },
+  { label: 'Node.js', desc: 'Express or Fastify API' },
+  { label: 'React', desc: 'Vite / SPA frontend' },
+  { label: 'Next.js', desc: 'Full-stack React app' },
   { label: 'Python/FastAPI', desc: 'Async Python API' },
-  { label: 'Python/Django', desc: 'Django REST Framework' },
+  { label: 'Python/Django', desc: 'Django / DRF service' },
+  { label: 'Go', desc: 'Go HTTP / gRPC service' },
+  { label: 'Java/Spring', desc: 'Spring Boot service' },
 ];
 
+const buildArtifacts = (data) => {
+  if (!data) return [];
+  const items = [];
+  if (typeof data.dockerfile === 'string' && data.dockerfile.trim()) {
+    items.push({
+      key: 'dockerfile',
+      label: 'Dockerfile',
+      filename: 'Dockerfile',
+      mimeType: 'text/plain;charset=utf-8',
+      fence: 'dockerfile',
+      content: data.dockerfile,
+    });
+  }
+  if (typeof data.dockerCompose === 'string' && data.dockerCompose.trim()) {
+    items.push({
+      key: 'dockerCompose',
+      label: 'docker-compose.yml',
+      filename: 'docker-compose.yml',
+      mimeType: 'text/yaml;charset=utf-8',
+      fence: 'yaml',
+      content: data.dockerCompose,
+    });
+  }
+  if (typeof data.githubActionsYaml === 'string' && data.githubActionsYaml.trim()) {
+    items.push({
+      key: 'githubActionsYaml',
+      label: 'CI/CD YAML',
+      filename: 'ci-cd.yml',
+      mimeType: 'text/yaml;charset=utf-8',
+      fence: 'yaml',
+      content: data.githubActionsYaml,
+    });
+  }
+  return items;
+};
+
+const buildBundleMarkdown = (artifacts, data, appType, framework) => {
+  const heading = `# Deployment Config — ${appType || 'Application'}${framework ? ` (${framework})` : ''}`;
+  const sections = [heading];
+
+  for (const artifact of artifacts) {
+    const title =
+      artifact.key === 'githubActionsYaml'
+        ? '.github/workflows/ci-cd.yml'
+        : artifact.filename;
+    sections.push(`## ${title}\n\n\`\`\`${artifact.fence}\n${artifact.content.trim()}\n\`\`\``);
+  }
+
+  if (Array.isArray(data?.deploymentSteps) && data.deploymentSteps.length > 0) {
+    sections.push(
+      `## Deployment Steps\n\n${data.deploymentSteps
+        .map((step, i) => `${i + 1}. ${step}`)
+        .join('\n')}`
+    );
+  }
+
+  return sections.join('\n\n');
+};
+
 export default function DevOps() {
+  const toast = useToast();
+  const { copied, copy } = useClipboard(2000);
+
   const [appType, setAppType] = useState('');
   const [framework, setFramework] = useState('');
   const [result, setResult] = useState(null);
+  const [resultMeta, setResultMeta] = useState({ appType: '', framework: '' });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const handle = async () => {
-    if (!appType) return;
-    setLoading(true); setError(''); setResult(null);
+  const artifacts = useMemo(() => buildArtifacts(result), [result]);
+
+  const bundleMarkdown = useMemo(() => {
+    if (artifacts.length < 2) return '';
+    return buildBundleMarkdown(
+      artifacts,
+      result,
+      resultMeta.appType || appType,
+      resultMeta.framework
+    );
+  }, [appType, artifacts, result, resultMeta.appType, resultMeta.framework]);
+
+  const handleGenerate = useCallback(async () => {
+    if (!appType || loading) return;
+    setLoading(true);
+    setError('');
+    const trimmedNotes = framework.trim();
+
     try {
-      const { data } = await apiClient.post('/devops/generate', { appType, framework });
-      setResult(data.data);
-    } catch (err) { setError(err.message); }
-    finally { setLoading(false); }
+      const { data } = await apiClient.post('/devops/generate', {
+        appType,
+        framework: trimmedNotes,
+      });
+      setResult(data?.data ?? null);
+      setResultMeta({ appType, framework: trimmedNotes });
+    } catch (err) {
+      setError(err?.message || 'Failed to generate deployment configs. Please try again.');
+    } finally {
+      setLoading(false);
+    }
+  }, [appType, framework, loading]);
+
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    handleGenerate();
   };
 
+  const handleReset = () => {
+    setAppType('');
+    setFramework('');
+    setResult(null);
+    setResultMeta({ appType: '', framework: '' });
+    setError('');
+  };
+
+  const handleDownloadArtifact = (artifact) => {
+    const filename = sanitizeFilename(artifact.filename);
+    downloadTextFile(artifact.content, filename, artifact.mimeType);
+    toast.success(`Downloaded ${filename}`);
+  };
+
+  const handleCopyBundle = async () => {
+    if (!bundleMarkdown) return;
+    const ok = await copy(bundleMarkdown);
+    if (ok !== false) {
+      toast.success('Bundle copied as Markdown');
+    } else {
+      toast.error('Could not copy to clipboard');
+    }
+  };
+
+  const handleDownloadBundle = () => {
+    if (!bundleMarkdown) return;
+    const slug = (resultMeta.appType || appType || 'devops')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '');
+    const filename = sanitizeFilename(`${slug || 'devops'}-deployment-bundle.md`);
+    downloadTextFile(bundleMarkdown, filename, 'text/markdown;charset=utf-8');
+    toast.success(`Downloaded ${filename}`);
+  };
+
+  const hasContent = Boolean(appType || framework || result || error);
+
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto' }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        <div style={{ width: 40, height: 40, background: 'rgba(96,165,250,0.12)', border: '1px solid rgba(96,165,250,0.2)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
-          <Container size={18} color="#60a5fa" />
-        </div>
-        <div style={{ flex: 1 }}>
-          <h1 style={{ fontSize: '1.125rem', fontWeight: 700, color: 'white' }}>DevOps</h1>
-          <p style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>Generate production-ready CI/CD pipelines and Docker images.</p>
-        </div>
-        {result && (
-          <div style={{ display: 'flex', gap: '0.5rem' }}>
-            {result.dockerfile && (
-              <button onClick={() => downloadFile(result.dockerfile, 'Dockerfile')}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.4375rem 0.875rem', background: 'rgba(167,139,250,0.08)', border: '1px solid rgba(167,139,250,0.2)', borderRadius: 8, color: '#a78bfa', fontSize: '0.75rem', cursor: 'pointer', fontWeight: 500 }}>
-                <Download size={12} /> Dockerfile
-              </button>
-            )}
-            {result.dockerCompose && (
-              <button onClick={() => downloadFile(result.dockerCompose, 'docker-compose.yml', 'text/yaml')}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.4375rem 0.875rem', background: 'rgba(236,72,153,0.08)', border: '1px solid rgba(236,72,153,0.2)', borderRadius: 8, color: '#ec4899', fontSize: '0.75rem', cursor: 'pointer', fontWeight: 500 }}>
-                <Download size={12} /> docker-compose
-              </button>
-            )}
-            {result.githubActionsYaml && (
-              <button onClick={() => downloadFile(result.githubActionsYaml, 'ci-cd.yml')}
-                style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.4375rem 0.875rem', background: 'rgba(96,165,250,0.08)', border: '1px solid rgba(96,165,250,0.2)', borderRadius: 8, color: '#60a5fa', fontSize: '0.75rem', cursor: 'pointer', fontWeight: 500 }}>
-                <Download size={12} /> CI/CD YAML
-              </button>
-            )}
-            <button onClick={() => downloadAll(result)}
-              style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', padding: '0.4375rem 0.875rem', background: 'rgba(52,211,153,0.08)', border: '1px solid rgba(52,211,153,0.2)', borderRadius: 8, color: '#34d399', fontSize: '0.75rem', cursor: 'pointer', fontWeight: 500 }}>
-              <Download size={12} /> Download All
-            </button>
-          </div>
-        )}
-      </div>
+    <div style={{ maxWidth: 1120, margin: '0 auto' }}>
+      <PageHeader
+        eyebrow="DEPLOYMENT"
+        icon={Container}
+        iconTone="blue"
+        title="Deployment Config Generator"
+        subtitle="Generate Dockerfiles, Compose specs, and CI/CD workflows."
+      />
 
-      <div className="section" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
+      <form onSubmit={handleSubmit} className="section" style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem' }}>
         <div>
-          <p style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.75rem' }}>Select App Type</p>
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '0.5rem' }}>
-            {APP_TYPES.map(({ label, desc }) => (
-              <button key={label} onClick={() => setAppType(label)}
-                style={{ textAlign: 'left', padding: '0.875rem', borderRadius: 10, border: `1px solid ${appType === label ? 'rgba(124,58,237,0.4)' : '#1e2136'}`, background: appType === label ? 'rgba(124,58,237,0.1)' : '#0a0b14', cursor: 'pointer', transition: 'all 0.15s' }}>
-                <p style={{ fontSize: '0.8125rem', fontWeight: 600, color: appType === label ? '#a78bfa' : '#94a3b8', marginBottom: '0.25rem' }}>{label}</p>
-                <p style={{ fontSize: '0.7rem', color: 'var(--text-3)' }}>{desc}</p>
-              </button>
-            ))}
+          <p
+            id="stack-selector-label"
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.6875rem',
+              fontWeight: 600,
+              color: 'var(--text-3)',
+              textTransform: 'uppercase',
+              letterSpacing: '0.08em',
+              marginBottom: '0.75rem',
+            }}
+          >
+            Select Stack
+          </p>
+          <div
+            role="group"
+            aria-labelledby="stack-selector-label"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 155px), 1fr))',
+              gap: '0.5rem',
+            }}
+          >
+            {APP_TYPES.map(({ label, desc }) => {
+              const selected = appType === label;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setAppType(label)}
+                  style={{
+                    textAlign: 'left',
+                    padding: '0.875rem',
+                    borderRadius: 'var(--radius)',
+                    border: `1px solid ${selected ? 'var(--accent-border)' : 'var(--border)'}`,
+                    background: selected ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    cursor: 'pointer',
+                    fontFamily: 'var(--font-sans)',
+                  }}
+                >
+                  <p
+                    style={{
+                      fontSize: '0.8125rem',
+                      fontWeight: 600,
+                      color: selected ? 'var(--accent)' : 'var(--text-1)',
+                      marginBottom: '0.2rem',
+                    }}
+                  >
+                    {label}
+                  </p>
+                  <p style={{ fontSize: '0.72rem', color: 'var(--text-3)', lineHeight: 1.4 }}>
+                    {desc}
+                  </p>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        <div>
-          <p style={{ fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.08em', marginBottom: '0.5rem' }}>Additional Context <span style={{ textTransform: 'none', fontWeight: 400 }}>(optional)</span></p>
-          <input type="text" value={framework} onChange={e => setFramework(e.target.value)} className="input"
-            style={{ padding: '0.6875rem 1rem' }}
-            placeholder="e.g. uses PostgreSQL, Redis cache, deploys to AWS ECS..." />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '0.45rem' }}>
+          <label
+            htmlFor="devops-framework-input"
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.6875rem',
+              fontWeight: 600,
+              color: 'var(--text-3)',
+              textTransform: 'uppercase',
+              letterSpacing: '0.08em',
+            }}
+          >
+            Framework or deployment notes{' '}
+            <span style={{ textTransform: 'none', fontWeight: 400, fontFamily: 'var(--font-sans)' }}>
+              (optional)
+            </span>
+          </label>
+          <input
+            id="devops-framework-input"
+            type="text"
+            value={framework}
+            onChange={(e) => setFramework(e.target.value)}
+            className="input"
+            style={{ padding: '0.6875rem 0.875rem' }}
+            placeholder="e.g. PostgreSQL, Redis cache, deploys to AWS ECS or Fly.io"
+          />
         </div>
 
-        <button onClick={handle} disabled={loading || !appType} className="btn-primary"
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.5rem', padding: '0.75rem' }}>
-          {loading ? <><div style={{ width: 16, height: 16, border: '2px solid rgba(255,255,255,0.3)', borderTopColor: 'white', borderRadius: '50%', animation: 'spin 0.9s linear infinite' }} />Generating...</> : <><Send size={14} />Generate DevOps Setup</>}
-          <style>{`@keyframes spin{to{transform:rotate(360deg)}}`}</style>
-        </button>
-      </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', flexWrap: 'wrap' }}>
+          <button
+            type="submit"
+            disabled={loading || !appType}
+            className="btn-primary"
+            style={{ flex: '1 1 220px', padding: '0.72rem 1.25rem' }}
+          >
+            {loading ? (
+              <>
+                <span className="spinner spinner-sm" aria-hidden="true" />
+                Generating...
+              </>
+            ) : (
+              <>
+                <Send size={14} />
+                Generate Deployment Config
+              </>
+            )}
+          </button>
 
-      {loading && <LoadingSpinner message="Generating Docker images & CI/CD pipeline..." />}
-      <ErrorMessage message={error} />
-      {!loading && result && <PipelineOutput data={result} />}
+          <button
+            type="button"
+            onClick={handleReset}
+            disabled={loading || !hasContent}
+            className="btn-secondary"
+            style={{ padding: '0.72rem 1rem' }}
+          >
+            <RotateCcw size={13} />
+            Clear
+          </button>
+        </div>
+      </form>
+
+      {loading && (
+        <LoadingSpinner
+          message="Generating deployment configs..."
+          detail="Preparing Dockerfile, Compose spec, and CI/CD workflow"
+        />
+      )}
+
+      {error && (
+        <ErrorMessage
+          message={error}
+          onRetry={appType ? handleGenerate : undefined}
+          onDismiss={() => setError('')}
+        />
+      )}
+
+      {result && (
+        <div
+          aria-busy={loading}
+          style={{
+            marginTop: '1.25rem',
+            opacity: loading ? 0.65 : 1,
+            transition: 'opacity 0.15s ease',
+          }}
+        >
+          {artifacts.length > 0 && (
+            <div
+              className="card"
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '0.75rem',
+                flexWrap: 'wrap',
+                padding: '0.75rem 1rem',
+                background: 'var(--bg-surface)',
+                border: '1px solid var(--border)',
+                borderRadius: 'var(--radius)',
+                marginBottom: '0.75rem',
+              }}
+            >
+              <span
+                style={{
+                  fontFamily: 'var(--font-mono)',
+                  fontSize: '0.6875rem',
+                  fontWeight: 600,
+                  color: 'var(--text-3)',
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.08em',
+                }}
+              >
+                Export files
+              </span>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
+                {artifacts.map((artifact) => (
+                  <button
+                    key={artifact.key}
+                    type="button"
+                    onClick={() => handleDownloadArtifact(artifact)}
+                    className="btn-secondary"
+                    style={{ fontSize: '0.75rem', padding: '0.4rem 0.75rem' }}
+                  >
+                    <Download size={12} />
+                    {artifact.label}
+                  </button>
+                ))}
+
+                {artifacts.length >= 2 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCopyBundle}
+                      className="btn-secondary"
+                      aria-label="Copy all deployment configs as Markdown"
+                      style={{ fontSize: '0.75rem', padding: '0.4rem 0.75rem' }}
+                    >
+                      {copied ? <Check size={12} /> : <Copy size={12} />}
+                      {copied ? 'Copied bundle' : 'Copy Bundle'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadBundle}
+                      className="btn-primary"
+                      style={{ fontSize: '0.75rem', padding: '0.4rem 0.85rem' }}
+                    >
+                      <Download size={12} />
+                      Download Bundle (.md)
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
+
+          <PipelineOutput data={result} />
+        </div>
+      )}
     </div>
   );
 }

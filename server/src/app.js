@@ -3,8 +3,9 @@ const cors = require('cors');
 const helmet = require('helmet');
 const morgan = require('morgan');
 const rateLimit = require('express-rate-limit');
+const mongoose = require('mongoose');
 
-require('./config/passport'); // initialize Google strategy
+require('./config/passport'); // initialize OAuth strategies when configured
 const passport = require('passport');
 const authRoutes = require('./routes/authRoutes');
 const systemDesignRoutes = require('./routes/systemDesignRoutes');
@@ -25,37 +26,71 @@ const app = express();
 app.set('trust proxy', 1);
 
 // Security headers
-// Security headers - Relaxed for production debugging
 app.use(helmet({
-  contentSecurityPolicy: false, // Temporarily disabled to debug CSP blocks
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'none'"],
+      frameAncestors: ["'none'"],
+    },
+  },
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
   crossOriginEmbedderPolicy: false,
 }));
 
-// CORS — allow frontend origin
-const allowedOrigins = [
-  process.env.CLIENT_URL,
+// CORS — allow configured frontend origins (and localhost only outside production)
+const DEV_LOCAL_ORIGINS = [
   'http://localhost:5173',
   'http://localhost:3000',
-  /\.vercel\.app$/, // Allow all Vercel subdomains
-  /\.onrender\.com$/ // Allow Render subdomains
+  'http://127.0.0.1:5173',
+  'http://127.0.0.1:3000',
 ];
+const VERCEL_PREVIEW_ORIGIN_RE = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.vercel\.app$/i;
+
+const normalizeOrigin = (value) => value.trim().replace(/\/+$/, '').toLowerCase();
+
+const getAllowedOriginsSet = () => {
+  const origins = new Set();
+
+  if (process.env.CLIENT_URL && process.env.CLIENT_URL.trim()) {
+    origins.add(normalizeOrigin(process.env.CLIENT_URL));
+  }
+
+  if (process.env.ALLOWED_ORIGINS) {
+    for (const raw of process.env.ALLOWED_ORIGINS.split(',')) {
+      if (raw.trim()) {
+        origins.add(normalizeOrigin(raw));
+      }
+    }
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    for (const localOrigin of DEV_LOCAL_ORIGINS) {
+      origins.add(localOrigin);
+    }
+  }
+
+  return origins;
+};
 
 app.use(cors({
   origin: (origin, callback) => {
-    // Allow requests with no origin (like mobile apps or curl)
+    // Allow requests with no origin (like mobile apps, curl, or health checks)
     if (!origin) return callback(null, true);
-    
-    const isAllowed = allowedOrigins.some(pattern => {
-      if (pattern instanceof RegExp) return pattern.test(origin);
-      return pattern === origin;
-    });
 
-    if (isAllowed) {
-      callback(null, true);
-    } else {
-      console.warn(`[cors] Blocked request from origin: ${origin}`);
-      callback(new Error('Not allowed by CORS'));
+    const normalized = normalizeOrigin(origin);
+    const allowedOrigins = getAllowedOriginsSet();
+    const isExactMatch = allowedOrigins.has(normalized);
+    const isAllowedPreview =
+      process.env.ALLOW_PREVIEW_ORIGINS === 'true' && VERCEL_PREVIEW_ORIGIN_RE.test(normalized);
+
+    if (isExactMatch || isAllowedPreview) {
+      return callback(null, true);
     }
+
+    console.warn(`[cors] Blocked request from origin: ${origin}`);
+    const err = new Error('Not allowed by CORS');
+    err.statusCode = 403;
+    return callback(err);
   },
   credentials: true,
 }));
@@ -68,20 +103,71 @@ if (process.env.NODE_ENV !== 'test') {
 // Body parsing
 app.use(express.json({ limit: '100kb' }));
 
-// Request sanitizer — strip null bytes and template injection fragments
+// Request sanitizer — strip null bytes, Mongo operators, and prototype-pollution keys
+// without trimming strings (passwords!) or stripping `${` from code/prompt inputs.
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const MAX_SANITIZE_DEPTH = 12;
+
+const sanitizeInput = (value, depth = 0, seen = new WeakSet()) => {
+  if (value === null || value === undefined) {
+    return value;
+  }
+
+  if (typeof value === 'string') {
+    return value.replace(/\0/g, '');
+  }
+
+  if (typeof value !== 'object') {
+    return value;
+  }
+
+  if (value instanceof Date || Buffer.isBuffer(value)) {
+    return value;
+  }
+
+  if (depth >= MAX_SANITIZE_DEPTH) {
+    return Array.isArray(value) ? [] : {};
+  }
+
+  if (seen.has(value)) {
+    return undefined;
+  }
+
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => sanitizeInput(item, depth + 1, seen));
+    }
+
+    const clean = {};
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key) || key.startsWith('$')) {
+        continue;
+      }
+      clean[key] = sanitizeInput(value[key], depth + 1, seen);
+    }
+    return clean;
+  } finally {
+    seen.delete(value);
+  }
+};
+
+app.sanitizeInput = sanitizeInput;
+
 app.use((req, _res, next) => {
   if (req.body && typeof req.body === 'object') {
-    const sanitize = (obj) => {
-      for (const key of Object.keys(obj)) {
-        if (typeof obj[key] === 'string') {
-          obj[key] = obj[key].replace(/\$\{/g, '').replace(/\0/g, '').trim();
-        } else if (typeof obj[key] === 'object' && obj[key] !== null) {
-          sanitize(obj[key]);
-        }
-      }
-    };
-    sanitize(req.body);
+    req.body = sanitizeInput(req.body);
   }
+  if (req.params && typeof req.params === 'object') {
+    for (const key of Object.keys(req.params)) {
+      if (FORBIDDEN_KEYS.has(key) || key.startsWith('$')) {
+        delete req.params[key];
+      } else {
+        req.params[key] = sanitizeInput(req.params[key]);
+      }
+    }
+  }
+  // Note: Express 5 defines req.query as a getter; do not reassign it here.
   next();
 });
 
@@ -96,6 +182,23 @@ app.use((_req, res, next) => {
 // Passport (no session — we use JWT)
 app.use(passport.initialize());
 
+// Root route
+app.get('/', (_req, res) => res.json({
+  success: true,
+  message: 'DevFlow AI API is live!',
+  documentation: 'Check /api/health for system status',
+}));
+
+// Health & readiness probes (exempt from global rate limiter)
+app.get('/api/health', (_req, res) => res.json({ success: true, message: 'DevFlow AI API is running' }));
+
+app.get('/api/ready', (_req, res) => {
+  if (mongoose.connection.readyState === 1) {
+    return res.status(200).json({ success: true, status: 'ready' });
+  }
+  return res.status(503).json({ success: false, status: 'not_ready' });
+});
+
 // Dedicated auth rate limiter — stricter to slow brute-force attempts
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -107,18 +210,21 @@ const authLimiter = rateLimit({
 });
 app.use('/api/auth/login', authLimiter);
 app.use('/api/auth/register', authLimiter);
+app.use('/api/auth/forgot-password', authLimiter);
+app.use('/api/auth/reset-password', authLimiter);
 
-// Global rate limiter
+// Global rate limiter (skip health/readiness probes)
 const limiter = rateLimit({
   windowMs: 15 * 60 * 1000, // 15 minutes
   max: 100,
   standardHeaders: true,
   legacyHeaders: false,
+  skip: (req) => req.path === '/health' || req.path === '/ready',
   message: { success: false, message: 'Too many requests, please try again later.' },
 });
 app.use('/api/', limiter);
 
-// AI endpoints get a tighter limiter to protect Groq quota
+// AI endpoints get a tighter limiter to protect Groq quota (POST requests only)
 const aiLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minute
   max: 10,
@@ -126,26 +232,18 @@ const aiLimiter = rateLimit({
   legacyHeaders: false,
   message: { success: false, message: 'AI rate limit reached. Please wait a moment.' },
 });
-app.use('/api/system-design', aiLimiter);
-app.use('/api/devops', aiLimiter);
-app.use('/api/chat', aiLimiter);
-app.use('/api/code', aiLimiter);
-// Apply AI limiter to all GitHub repo AI operations (excludes /auth routes)
-app.use('/api/github/repos', aiLimiter);
-app.use('/api/debug', aiLimiter);
-app.use('/api/interview', aiLimiter);
-app.use('/api/whatif', aiLimiter);
-app.use('/api/compare', aiLimiter);
+const aiPostOnlyLimiter = (req, res, next) => (req.method === 'POST' ? aiLimiter(req, res, next) : next());
 
-// Root route
-app.get('/', (_req, res) => res.json({ 
-  success: true, 
-  message: 'DevFlow AI API is live!',
-  documentation: 'Check /api/health for system status' 
-}));
-
-// Health check
-app.get('/api/health', (_req, res) => res.json({ success: true, message: 'DevFlow AI API is running' }));
+app.use('/api/system-design', aiPostOnlyLimiter);
+app.use('/api/devops', aiPostOnlyLimiter);
+app.use('/api/chat', aiPostOnlyLimiter);
+app.use('/api/code', aiPostOnlyLimiter);
+// Apply AI limiter only to POST GitHub repo AI operations (excludes GET & /auth routes)
+app.use('/api/github/repos', aiPostOnlyLimiter);
+app.use('/api/debug', aiPostOnlyLimiter);
+app.use('/api/interview', aiPostOnlyLimiter);
+app.use('/api/whatif', aiPostOnlyLimiter);
+app.use('/api/compare', aiPostOnlyLimiter);
 
 // Routes
 app.use('/api/auth', authRoutes);

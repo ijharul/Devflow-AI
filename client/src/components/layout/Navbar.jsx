@@ -1,87 +1,274 @@
-import { useAuth } from '../../context/AuthContext';
+import { useMemo } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { LogOut, ChevronRight, Zap } from 'lucide-react';
+import { Menu, X, Search, Sun, Moon, LogOut } from 'lucide-react';
+import { useAuth } from '../../context/AuthContext';
+import { useTheme } from '../../context/ThemeContext';
 
-const ROUTES = {
-  '/':                 { label: 'Dashboard' },
-  '/system-design':    { label: 'System Design' },
-  '/devops':           { label: 'DevOps' },
-  '/chat':             { label: 'AI Assistant' },
-  '/code-analyzer':    { label: 'Code Analyzer' },
-  '/debug':            { label: 'Error Debugger' },
-  '/interview':        { label: 'Interview Mode' },
-  '/diagram-editor':   { label: 'Diagram Editor' },
-  '/whatif':           { label: 'What-if Simulator' },
-  '/compare':          { label: 'Architecture Compare' },
-  '/github':           { label: 'GitHub Repos' },
-  '/history':          { label: 'Saved History' },
+const ROUTE_META = {
+  '/': { section: 'Workspace', label: 'Overview' },
+  '/chat': { section: 'Workspace', label: 'Assistant' },
+  '/history': { section: 'Workspace', label: 'History' },
+  '/system-design': { section: 'Architecture', label: 'System Design' },
+  '/diagram-editor': { section: 'Architecture', label: 'Diagram Editor' },
+  '/compare': { section: 'Architecture', label: 'Compare Designs' },
+  '/whatif': { section: 'Architecture', label: 'Impact Simulator' },
+  '/devops': { section: 'Engineering', label: 'DevOps Configs' },
+  '/code-analyzer': { section: 'Engineering', label: 'Code Review' },
+  '/debug': { section: 'Engineering', label: 'Error Debugger' },
+  '/interview': { section: 'Engineering', label: 'Interview Prep' },
+  '/github': { section: 'Repository', label: 'GitHub Repos' },
 };
 
-export default function Navbar({ onToggleSidebar }) {
+function resolveBreadcrumb(pathname) {
+  if (ROUTE_META[pathname]) {
+    return ROUTE_META[pathname];
+  }
+  if (pathname.startsWith('/github/')) {
+    return { section: 'GitHub', label: 'Repository' };
+  }
+  return ROUTE_META['/'];
+}
+
+function getUserInitials(user) {
+  const source = (user?.name || user?.email || '').trim();
+  if (!source) return 'U';
+  if (user?.name) {
+    const parts = source.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+    }
+    return parts[0].slice(0, 2).toUpperCase();
+  }
+  return source[0].toUpperCase();
+}
+
+function getDisplayName(user) {
+  if (user?.name) {
+    return user.name.trim().split(/\s+/)[0];
+  }
+  if (user?.email) {
+    return user.email.split('@')[0];
+  }
+  return 'Account';
+}
+
+export default function Navbar({ onToggleSidebar, onOpenPalette, sidebarOpen }) {
   const { user, logout } = useAuth();
+  const { toggleTheme, isDark } = useTheme();
   const navigate = useNavigate();
   const { pathname } = useLocation();
 
-  const route = ROUTES[pathname] || ROUTES['/'];
-  const initial = user?.name?.[0]?.toUpperCase() || '?';
+  const breadcrumb = useMemo(() => resolveBreadcrumb(pathname), [pathname]);
+  const initials = useMemo(() => getUserInitials(user), [user]);
+  const displayName = useMemo(() => getDisplayName(user), [user]);
+  const shortcutLabel = useMemo(() => {
+    if (typeof navigator === 'undefined') return 'Ctrl K';
+    const platform = navigator.platform || navigator.userAgent || '';
+    return /Mac|iPhone|iPad|iPod/i.test(platform) ? '⌘K' : 'Ctrl K';
+  }, []);
+
+  const handleLogout = () => {
+    logout?.();
+    navigate('/login');
+  };
 
   return (
-    <div className="topbar">
-      {/* Left: breadcrumb + Mobile Toggle */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
-        <button 
+    <header className="topbar">
+      {/* Left: mobile menu toggle + route breadcrumb */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.625rem', minWidth: 0 }}>
+        <button
+          type="button"
+          className="icon-btn mobile-menu-toggle"
+          aria-label={sidebarOpen ? 'Close navigation menu' : 'Open navigation menu'}
+          aria-expanded={Boolean(sidebarOpen)}
           onClick={onToggleSidebar}
-          className="mobile-menu-toggle"
-          style={{ 
-            background: 'none', border: 'none', color: 'var(--text-3)', 
-            padding: '4px', cursor: 'pointer', display: 'none',
-            alignItems: 'center', justifyContent: 'center'
-          }}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5"><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          style={{ color: 'var(--text-2)' }}
+        >
+          {sidebarOpen ? (
+            <X size={16} strokeWidth={1.85} aria-hidden="true" />
+          ) : (
+            <Menu size={16} strokeWidth={1.85} aria-hidden="true" />
+          )}
         </button>
-        <span style={{ fontSize: '0.75rem', color: 'var(--text-4)', fontWeight: 500 }}>DevFlow AI</span>
-        <ChevronRight size={13} style={{ color: 'var(--text-4)' }} className="desktop-only" />
-        <span className="desktop-only" style={{ fontSize: '0.75rem', color: 'var(--text-2)', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '0.375rem' }}>
-          {route.label}
-        </span>
+
+        <nav
+          aria-label="Breadcrumb"
+          style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', minWidth: 0 }}
+        >
+          <span
+            className="desktop-only"
+            style={{
+              fontSize: '0.78rem',
+              fontWeight: 500,
+              color: 'var(--text-4)',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {breadcrumb.section}
+          </span>
+          <span
+            className="desktop-only"
+            aria-hidden="true"
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.75rem',
+              color: 'var(--text-4)',
+              opacity: 0.75,
+            }}
+          >
+            /
+          </span>
+          <span
+            aria-current="page"
+            style={{
+              fontSize: '0.84rem',
+              fontWeight: 600,
+              color: 'var(--text-1)',
+              letterSpacing: '-0.01em',
+              whiteSpace: 'nowrap',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+            }}
+          >
+            {breadcrumb.label}
+          </span>
+        </nav>
       </div>
 
-      {/* Right: user */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+      {/* Right: search trigger, theme toggle, user chip, sign out */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexShrink: 0 }}>
+        <button
+          type="button"
+          onClick={() => onOpenPalette?.()}
+          aria-label={`Jump to page or command (${shortcutLabel})`}
+          className="btn-ghost"
+          style={{
+            height: 32,
+            padding: '0 0.55rem',
+            gap: '0.45rem',
+            background: 'var(--bg-muted)',
+            border: '1px solid var(--border)',
+            borderRadius: 'var(--radius-sm)',
+            color: 'var(--text-3)',
+            fontSize: '0.78rem',
+            fontWeight: 500,
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Search size={13} strokeWidth={1.9} aria-hidden="true" />
+          <span className="desktop-only">Jump to…</span>
+          <kbd
+            className="desktop-only"
+            style={{
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.625rem',
+              fontWeight: 500,
+              lineHeight: 1,
+              padding: '3px 5px',
+              borderRadius: 'var(--radius-xs)',
+              background: 'var(--bg-surface)',
+              border: '1px solid var(--border)',
+              color: 'var(--text-3)',
+              marginLeft: '0.15rem',
+            }}
+          >
+            {shortcutLabel}
+          </kbd>
+        </button>
 
-        {/* User */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', padding: '0.25rem 0.5rem', borderRadius: 99, background: 'rgba(255,255,255,0.04)', border: '1px solid var(--border)' }}>
-          <div style={{
-            width: 26, height: 26, borderRadius: '50%',
-            background: 'linear-gradient(135deg, #7c3aed, #3b82f6)',
-            display: 'flex', alignItems: 'center', justifyContent: 'center',
-            color: 'white', fontSize: '0.7rem', fontWeight: 700,
-            boxShadow: '0 0 10px rgba(124,58,237,0.4)',
-            flexShrink: 0,
-          }}>
-            {initial}
-          </div>
-          <span className="desktop-only" style={{ fontSize: '0.75rem', color: 'var(--text-2)', fontWeight: 500, maxWidth: 90, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {user?.name?.split(' ')[0]}
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={toggleTheme}
+          aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+          title={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+          style={{
+            width: 32,
+            height: 32,
+            color: 'var(--text-2)',
+          }}
+        >
+          {isDark ? (
+            <Sun size={15} strokeWidth={1.85} aria-hidden="true" />
+          ) : (
+            <Moon size={15} strokeWidth={1.85} aria-hidden="true" />
+          )}
+        </button>
+
+        <span
+          className="desktop-only"
+          aria-hidden="true"
+          style={{
+            width: 1,
+            height: 18,
+            background: 'var(--border)',
+            margin: '0 0.15rem',
+          }}
+        />
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.45rem',
+            padding: '2px 8px 2px 3px',
+            borderRadius: 999,
+            background: 'var(--bg-muted)',
+            border: '1px solid var(--border)',
+            maxWidth: 160,
+          }}
+          title={user?.email || user?.name || 'Signed in user'}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: 24,
+              height: 24,
+              borderRadius: '50%',
+              background: 'var(--ink)',
+              color: 'var(--ink-text)',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.625rem',
+              fontWeight: 600,
+              letterSpacing: '0.02em',
+              flexShrink: 0,
+            }}
+          >
+            {initials}
+          </span>
+          <span
+            className="desktop-only"
+            style={{
+              fontSize: '0.78rem',
+              fontWeight: 500,
+              color: 'var(--text-2)',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            {displayName}
           </span>
         </div>
 
-        {/* Logout */}
         <button
-          onClick={() => { logout(); navigate('/login'); }}
+          type="button"
+          className="icon-btn"
+          onClick={handleLogout}
+          aria-label="Sign out"
+          title="Sign out"
           style={{
-            display: 'flex', alignItems: 'center', gap: '0.35rem',
-            fontSize: '0.7rem', color: 'var(--text-4)',
-            background: 'none', border: '1px solid transparent',
-            borderRadius: 7, padding: '0.35rem 0.6rem',
-            cursor: 'pointer', transition: 'all 0.15s',
+            width: 32,
+            height: 32,
+            color: 'var(--text-3)',
           }}
-          onMouseEnter={e => { e.currentTarget.style.color = '#f87171'; e.currentTarget.style.borderColor = 'rgba(248,113,113,0.25)'; e.currentTarget.style.background = 'rgba(248,113,113,0.07)'; }}
-          onMouseLeave={e => { e.currentTarget.style.color = 'var(--text-4)'; e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.background = 'none'; }}
         >
-          <LogOut size={12} /> <span className="desktop-only">Sign out</span>
+          <LogOut size={14} strokeWidth={1.85} aria-hidden="true" />
         </button>
       </div>
-    </div>
+    </header>
   );
 }

@@ -1,188 +1,573 @@
-import { useEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
-import { Copy, Check, Server, Database, Cpu, Globe, Layers } from 'lucide-react';
-
-mermaid.initialize({
-  startOnLoad: false,
-  suppressErrorRendering: true,
-  theme: 'dark',
-  themeVariables: {
-    primaryColor: '#7c3aed',
-    primaryTextColor: '#e2e8f0',
-    primaryBorderColor: '#5b21b6',
-    lineColor: '#4b5563',
-    background: '#0f1021',
-    mainBkg: '#161829',
-    nodeBorder: '#5b21b6',
-    clusterBkg: '#161829',
-    titleColor: '#e2e8f0',
-    edgeLabelBackground: '#161829',
-    fontFamily: 'Inter, system-ui, sans-serif',
-    fontSize: '14px',
-  },
-  securityLevel: 'loose',
-});
+import {
+  Server,
+  Database,
+  Cpu,
+  Globe,
+  Layers,
+  Download,
+  Compass,
+  Scale,
+} from 'lucide-react';
+import MermaidDiagram from '../common/MermaidDiagram';
+import SafeMarkdown from '../common/SafeMarkdown';
+import CopyButton from '../common/CopyButton';
+import { sanitizeFilename, downloadTextFile } from '../../utils/download';
 
 const TYPE_CONFIG = {
-  'API Gateway':    { icon: Globe,     color: '#60a5fa', bg: 'rgba(96,165,250,0.1)',  border: 'rgba(96,165,250,0.2)' },
-  Database:         { icon: Database,  color: '#34d399', bg: 'rgba(52,211,153,0.1)',  border: 'rgba(52,211,153,0.2)' },
-  Cache:            { icon: Cpu,       color: '#fbbf24', bg: 'rgba(251,191,36,0.1)',  border: 'rgba(251,191,36,0.2)' },
-  'Load Balancer':  { icon: Server,    color: '#fb923c', bg: 'rgba(251,146,60,0.1)',  border: 'rgba(251,146,60,0.2)' },
-  default:          { icon: Layers,    color: '#a78bfa', bg: 'rgba(124,58,237,0.1)',  border: 'rgba(124,58,237,0.2)' },
+  'api gateway': {
+    icon: Globe,
+    color: 'var(--blue)',
+    bg: 'var(--blue-soft)',
+    border: 'var(--blue-border)',
+  },
+  database: {
+    icon: Database,
+    color: 'var(--green)',
+    bg: 'var(--green-soft)',
+    border: 'var(--green-border)',
+  },
+  cache: {
+    icon: Cpu,
+    color: 'var(--yellow)',
+    bg: 'var(--yellow-soft)',
+    border: 'var(--yellow-border)',
+  },
+  'load balancer': {
+    icon: Server,
+    color: 'var(--accent)',
+    bg: 'var(--accent-soft)',
+    border: 'var(--accent-border)',
+  },
+  default: {
+    icon: Layers,
+    color: 'var(--teal)',
+    bg: 'var(--teal-soft)',
+    border: 'var(--border)',
+  },
 };
 
-const getConfig = (type = '') => TYPE_CONFIG[type] || TYPE_CONFIG.default;
+function getTypeConfig(type) {
+  const key = typeof type === 'string' ? type.trim().toLowerCase() : '';
+  return TYPE_CONFIG[key] || TYPE_CONFIG.default;
+}
 
-const SectionLabel = ({ text, action }) => (
-  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
-    <p style={{ fontSize: '0.625rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em' }}>{text}</p>
-    {action}
-  </div>
-);
+function normalizeTechStack(techStack) {
+  if (!techStack || typeof techStack !== 'object' || Array.isArray(techStack)) {
+    return [];
+  }
+  return Object.entries(techStack)
+    .map(([layer, rawTechs]) => {
+      const items = Array.isArray(rawTechs)
+        ? rawTechs.filter((t) => t != null && String(t).trim() !== '').map(String)
+        : rawTechs != null && typeof rawTechs !== 'object' && String(rawTechs).trim() !== ''
+          ? [String(rawTechs)]
+          : [];
+      return [layer, items];
+    })
+    .filter(([, items]) => items.length > 0);
+}
 
-const CopyButton = ({ text, label = 'Copy' }) => {
-  const [copied, setCopied] = useState(false);
-  const copy = () => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 2000); };
+function normalizeNotes(notes) {
+  if (!Array.isArray(notes)) return [];
+  return notes
+    .map((note) => {
+      if (typeof note === 'string') return note;
+      if (note && typeof note === 'object') {
+        return note.description || note.note || note.title || JSON.stringify(note);
+      }
+      return note == null ? '' : String(note);
+    })
+    .filter((text) => text.trim().length > 0);
+}
+
+function buildMarkdownSummary({
+  title,
+  overview,
+  components,
+  techStackEntries,
+  scalabilityNotes,
+  detailedExplanation,
+  mermaidDiagram,
+}) {
+  const parts = [`# ${title || 'System Architecture'}`];
+  if (overview) parts.push(`\n${overview}`);
+
+  if (components.length > 0) {
+    parts.push('\n## Components');
+    components.forEach((c) => {
+      const heading = `- **${c?.name || 'Component'}**${c?.type ? ` (${c.type})` : ''}`;
+      const tech = c?.technology ? ` — \`${c.technology}\`` : '';
+      const desc = c?.description ? `: ${c.description}` : '';
+      parts.push(`${heading}${tech}${desc}`);
+    });
+  }
+
+  if (techStackEntries.length > 0) {
+    parts.push('\n## Tech Stack');
+    techStackEntries.forEach(([layer, items]) => {
+      parts.push(`- **${layer}**: ${items.join(', ')}`);
+    });
+  }
+
+  if (scalabilityNotes.length > 0) {
+    parts.push('\n## Scalability Notes');
+    scalabilityNotes.forEach((note) => parts.push(`- ${note}`));
+  }
+
+  if (detailedExplanation) {
+    parts.push(`\n## Architecture Deep Dive\n\n${detailedExplanation}`);
+  }
+
+  if (mermaidDiagram) {
+    parts.push(`\n## Architecture Diagram\n\n\`\`\`mermaid\n${mermaidDiagram}\n\`\`\``);
+  }
+
+  return parts.join('\n');
+}
+
+function SectionLabel({ text, count, action }) {
   return (
-    <button onClick={copy} style={{ display: 'flex', alignItems: 'center', gap: '0.375rem', fontSize: '0.75rem', padding: '0.375rem 0.75rem', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.1)', borderRadius: 8, color: copied ? '#34d399' : '#64748b', cursor: 'pointer', fontFamily: 'inherit', transition: 'all 0.15s' }}>
-      {copied ? <><Check size={12} />Copied</> : <><Copy size={12} />{label}</>}
-    </button>
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        flexWrap: 'wrap',
+        gap: '0.5rem',
+        marginBottom: '1rem',
+      }}
+    >
+      <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+        <p className="eyebrow">{text}</p>
+        {typeof count === 'number' && count > 0 && (
+          <span
+            className="badge"
+            style={{
+              background: 'var(--bg-muted)',
+              color: 'var(--text-3)',
+              borderColor: 'var(--border)',
+              fontVariantNumeric: 'tabular-nums',
+            }}
+          >
+            {count}
+          </span>
+        )}
+      </div>
+      {action}
+    </div>
   );
-};
+}
 
 export default function DiagramOutput({ data }) {
-  const mermaidRef = useRef(null);
-  const [diagramError, setDiagramError] = useState(false);
+  if (!data) {
+    return (
+      <div className="card empty-state" style={{ marginTop: '1.5rem' }}>
+        <Compass size={24} style={{ color: 'var(--text-4)' }} aria-hidden="true" />
+        <p style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-2)' }}>
+          No architecture diagram yet
+        </p>
+        <p style={{ fontSize: '0.8rem', color: 'var(--text-3)' }}>
+          Describe a system above to generate a component breakdown, tech stack, and Mermaid diagram.
+        </p>
+      </div>
+    );
+  }
 
-  useEffect(() => {
-    if (!data?.mermaidDiagram || !mermaidRef.current) return;
-    const render = async () => {
-      try {
-        mermaidRef.current.innerHTML = '';
-        setDiagramError(false);
-        // Sanitize: strip code fences the AI sometimes wraps around mermaid and fix common AI syntax hallucinations
-        const clean = data.mermaidDiagram
-          .replace(/^```(?:mermaid)?\s*/i, '')
-          .replace(/\s*```\s*$/, '')
-          .replace(/\|>/g, '|') // Fix invalid arrows like `-->|Text|>` 
-          .replace(/;\s*(?=[A-Za-z])/g, '\n') // Replace semicolons with newlines for better rendering
-          .replace(/->>/g, '-->') // Fix sequence diagram arrows used in graph by mistake
-          .trim();
-        if (!clean) return;
-        const { svg } = await mermaid.render(`mermaid-${Date.now()}`, clean);
-        if (mermaidRef.current) mermaidRef.current.innerHTML = svg;
-      } catch (e) {
-        console.warn('Mermaid render error:', e.message);
-        setDiagramError(true);
-      }
-    };
-    render();
-  }, [data?.mermaidDiagram]);
+  const title = typeof data.title === 'string' && data.title.trim() ? data.title.trim() : 'System Architecture';
+  const overview = typeof data.overview === 'string' ? data.overview : '';
+  const components = Array.isArray(data.components) ? data.components : [];
+  const techStackEntries = normalizeTechStack(data.techStack);
+  const scalabilityNotes = normalizeNotes(data.scalabilityNotes);
+  const detailedExplanation = typeof data.detailedExplanation === 'string' ? data.detailedExplanation : '';
+  const mermaidDiagram = typeof data.mermaidDiagram === 'string' ? data.mermaidDiagram.trim() : '';
 
-  if (!data) return null;
+  const baseFilename = sanitizeFilename(title.toLowerCase().replace(/\s+/g, '-')) || 'architecture';
+  const markdownSummary = buildMarkdownSummary({
+    title,
+    overview,
+    components,
+    techStackEntries,
+    scalabilityNotes,
+    detailedExplanation,
+    mermaidDiagram,
+  });
 
-  const card = { background: '#0f1120', border: '1px solid #1e2136', borderRadius: 16, padding: '1.5rem' };
+  const handleDownloadMarkdown = () => {
+    downloadTextFile(markdownSummary, `${baseFilename}.md`, 'text/markdown');
+  };
+
+  const handleDownloadMermaid = () => {
+    if (!mermaidDiagram) return;
+    downloadTextFile(mermaidDiagram, `${baseFilename}.mmd`, 'text/plain');
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem', marginTop: '1.5rem' }}>
-      {/* Overview */}
-      <div style={card}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '1rem' }}>
-          <div style={{ width: 40, height: 40, background: 'linear-gradient(135deg, rgba(124,58,237,0.2), rgba(37,99,235,0.2))', border: '1px solid rgba(124,58,237,0.2)', borderRadius: 12, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <Layers size={17} color="#a78bfa" />
+      {/* Overview header card */}
+      <section className="section" aria-label="Architecture overview">
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'flex-start',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '1rem',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '0.875rem', flex: '1 1 280px', minWidth: 0 }}>
+            <div
+              aria-hidden="true"
+              style={{
+                width: 38,
+                height: 38,
+                background: 'var(--accent-soft)',
+                border: '1px solid var(--accent-border)',
+                borderRadius: 'var(--radius)',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+                color: 'var(--accent)',
+              }}
+            >
+              <Layers size={17} strokeWidth={2} />
+            </div>
+            <div style={{ minWidth: 0 }}>
+              <h2
+                style={{
+                  fontSize: '1.125rem',
+                  fontWeight: 700,
+                  color: 'var(--text-1)',
+                  fontFamily: 'var(--font-display)',
+                  letterSpacing: '-0.015em',
+                  marginBottom: overview ? '0.375rem' : 0,
+                  overflowWrap: 'anywhere',
+                }}
+              >
+                {title}
+              </h2>
+              {overview && (
+                <p
+                  style={{
+                    fontSize: '0.875rem',
+                    color: 'var(--text-2)',
+                    lineHeight: 1.65,
+                  }}
+                >
+                  {overview}
+                </p>
+              )}
+            </div>
           </div>
-          <div>
-            <h2 style={{ fontSize: '1.125rem', fontWeight: 700, color: 'white', marginBottom: '0.375rem' }}>{data.title}</h2>
-            <p style={{ fontSize: '0.875rem', color: '#94a3b8', lineHeight: 1.65 }}>{data.overview}</p>
+
+          {/* Export actions */}
+          <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
+            <CopyButton
+              text={markdownSummary}
+              label="Copy Markdown"
+              copiedLabel="Copied"
+              size={13}
+              ariaLabel="Copy architecture summary as Markdown"
+              className="btn-secondary"
+              style={{ fontSize: '0.75rem', padding: '0.375rem 0.68rem' }}
+            />
+            <button
+              type="button"
+              onClick={handleDownloadMarkdown}
+              className="btn-secondary"
+              style={{ fontSize: '0.75rem', padding: '0.375rem 0.68rem' }}
+            >
+              <Download size={13} aria-hidden="true" />
+              <span>Export .md</span>
+            </button>
           </div>
         </div>
-      </div>
+      </section>
+
+      {/* Mermaid Diagram */}
+      {mermaidDiagram && (
+        <section className="section" aria-label="Architecture diagram">
+          <SectionLabel
+            text="Architecture Diagram"
+            action={
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '0.45rem' }}>
+                <CopyButton
+                  text={mermaidDiagram}
+                  label="Copy Mermaid"
+                  copiedLabel="Copied"
+                  size={13}
+                  ariaLabel="Copy Mermaid diagram source"
+                  className="btn-secondary"
+                  style={{ fontSize: '0.75rem', padding: '0.375rem 0.68rem' }}
+                />
+                <button
+                  type="button"
+                  onClick={handleDownloadMermaid}
+                  className="btn-secondary"
+                  style={{ fontSize: '0.75rem', padding: '0.375rem 0.68rem' }}
+                >
+                  <Download size={13} aria-hidden="true" />
+                  <span>Export .mmd</span>
+                </button>
+              </div>
+            }
+          />
+          <MermaidDiagram
+            source={mermaidDiagram}
+            title={title}
+            showEditorLink={true}
+          />
+        </section>
+      )}
 
       {/* Components */}
-      {data.components?.length > 0 && (
-        <div style={card}>
-          <SectionLabel text="Components" />
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))', gap: '0.75rem' }}>
-            {data.components.map((c, i) => {
-              const { icon: Icon, color, bg, border } = getConfig(c.type);
+      {components.length > 0 && (
+        <section className="section" aria-label="System components">
+          <SectionLabel text="Components" count={components.length} />
+          <div
+            className="grid-auto"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))',
+              gap: '0.875rem',
+            }}
+          >
+            {components.map((c, i) => {
+              const { icon: Icon, color, bg, border } = getTypeConfig(c?.type);
               return (
-                <div key={i} style={{ background: bg, border: `1px solid ${border}`, borderRadius: 12, padding: '1rem' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginBottom: '0.375rem' }}>
-                    <Icon size={14} color={color} />
-                    <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'white' }}>{c.name}</span>
+                <article
+                  key={`${c?.name || 'component'}-${i}`}
+                  style={{
+                    background: 'var(--bg-surface)',
+                    border: '1px solid var(--border)',
+                    borderTop: `2px solid ${border}`,
+                    borderRadius: 'var(--radius)',
+                    padding: '1rem',
+                    minWidth: 0,
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '0.5rem',
+                      marginBottom: '0.4rem',
+                    }}
+                  >
+                    <div
+                      aria-hidden="true"
+                      style={{
+                        width: 26,
+                        height: 26,
+                        borderRadius: 'var(--radius-xs)',
+                        background: bg,
+                        border: `1px solid ${border}`,
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        color,
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Icon size={13} strokeWidth={2} />
+                    </div>
+                    <h3
+                      style={{
+                        fontSize: '0.875rem',
+                        fontWeight: 600,
+                        color: 'var(--text-1)',
+                        fontFamily: 'var(--font-display)',
+                        overflowWrap: 'anywhere',
+                      }}
+                    >
+                      {c?.name || `Component ${i + 1}`}
+                    </h3>
                   </div>
-                  <span style={{ fontSize: '0.625rem', fontWeight: 700, color, textTransform: 'uppercase', letterSpacing: '0.06em' }}>{c.type}</span>
-                  <p style={{ fontSize: '0.775rem', color: '#64748b', marginTop: '0.5rem', lineHeight: 1.55 }}>{c.description}</p>
-                  {c.technology && (
-                    <code style={{ display: 'inline-block', marginTop: '0.5rem', fontSize: '0.7rem', color: '#fbbf24', background: 'rgba(0,0,0,0.3)', padding: '1px 7px', borderRadius: 5, fontFamily: 'monospace' }}>{c.technology}</code>
+
+                  {c?.type && (
+                    <span
+                      style={{
+                        display: 'inline-block',
+                        fontSize: '0.65rem',
+                        fontWeight: 700,
+                        color,
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.07em',
+                        marginBottom: '0.35rem',
+                      }}
+                    >
+                      {c.type}
+                    </span>
                   )}
-                </div>
+
+                  {c?.description && (
+                    <p
+                      style={{
+                        fontSize: '0.8rem',
+                        color: 'var(--text-3)',
+                        lineHeight: 1.6,
+                      }}
+                    >
+                      {c.description}
+                    </p>
+                  )}
+
+                  {c?.technology && (
+                    <code
+                      style={{
+                        display: 'inline-block',
+                        marginTop: '0.6rem',
+                        fontSize: '0.7rem',
+                        color: 'var(--text-2)',
+                        background: 'var(--bg-muted)',
+                        border: '1px solid var(--border-sub)',
+                        padding: '2px 7px',
+                        borderRadius: 'var(--radius-xs)',
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      {c.technology}
+                    </code>
+                  )}
+                </article>
               );
             })}
           </div>
-        </div>
+        </section>
       )}
 
       {/* Tech Stack + Scalability */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: '1rem' }}>
-        {data.techStack && Object.keys(data.techStack).length > 0 && (
-          <div style={card}>
-            <SectionLabel text="Tech Stack" />
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
-              {Object.entries(data.techStack).map(([layer, techs]) => (
-                <div key={layer}>
-                  <p style={{ fontSize: '0.6rem', fontWeight: 700, color: 'var(--text-3)', textTransform: 'uppercase', letterSpacing: '0.1em', marginBottom: '0.5rem' }}>{layer}</p>
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
-                    {(techs || []).map(t => (
-                      <span key={t} style={{ fontSize: '0.75rem', background: 'rgba(255,255,255,0.04)', border: '1px solid rgba(255,255,255,0.09)', color: '#cbd5e1', padding: '3px 10px', borderRadius: 8, fontWeight: 500 }}>{t}</span>
-                    ))}
+      {(techStackEntries.length > 0 || scalabilityNotes.length > 0) && (
+        <div
+          className="grid-auto"
+          style={{
+            display: 'grid',
+            gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))',
+            gap: '0.875rem',
+          }}
+        >
+          {techStackEntries.length > 0 && (
+            <section className="section" aria-label="Technology stack">
+              <SectionLabel text="Tech Stack" count={techStackEntries.length} />
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '0.875rem' }}>
+                {techStackEntries.map(([layer, items]) => (
+                  <div key={layer}>
+                    <p
+                      style={{
+                        fontSize: '0.66rem',
+                        fontWeight: 700,
+                        color: 'var(--text-4)',
+                        textTransform: 'uppercase',
+                        letterSpacing: '0.09em',
+                        marginBottom: '0.45rem',
+                      }}
+                    >
+                      {layer}
+                    </p>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.375rem' }}>
+                      {items.map((tech, idx) => (
+                        <span
+                          key={`${layer}-${tech}-${idx}`}
+                          style={{
+                            fontSize: '0.75rem',
+                            background: 'var(--bg-muted)',
+                            border: '1px solid var(--border)',
+                            color: 'var(--text-2)',
+                            padding: '3px 9px',
+                            borderRadius: 'var(--radius-xs)',
+                            fontFamily: 'var(--font-mono)',
+                            fontWeight: 500,
+                          }}
+                        >
+                          {tech}
+                        </span>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
+                ))}
+              </div>
+            </section>
+          )}
 
-        {data.scalabilityNotes?.length > 0 && (
-          <div style={card}>
-            <SectionLabel text="Scalability Notes" />
-            <ul style={{ display: 'flex', flexDirection: 'column', gap: '0.625rem', margin: 0, padding: 0, listStyle: 'none' }}>
-              {data.scalabilityNotes.map((note, i) => (
-                <li key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '0.625rem', fontSize: '0.875rem', color: '#94a3b8' }}>
-                  <div style={{ width: 20, height: 20, borderRadius: '50%', background: 'rgba(124,58,237,0.12)', border: '1px solid rgba(124,58,237,0.2)', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, marginTop: 2 }}>
-                    <div style={{ width: 6, height: 6, borderRadius: '50%', background: '#a78bfa' }} />
-                  </div>
-                  {note}
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </div>
-      
-      {/* Detailed Explanation */}
-      {data.detailedExplanation && (
-        <div style={{ ...card, marginTop: '1rem' }}>
-          <SectionLabel text="Architecture Deep Dive" />
-          <div style={{ fontSize: '1rem', color: 'var(--text-2)', lineHeight: 1.8, whiteSpace: 'pre-wrap' }}>
-            {data.detailedExplanation}
-          </div>
+          {scalabilityNotes.length > 0 && (
+            <section className="section" aria-label="Scalability notes">
+              <SectionLabel
+                text="Scalability Notes"
+                count={scalabilityNotes.length}
+                action={<Scale size={14} style={{ color: 'var(--text-4)' }} aria-hidden="true" />}
+              />
+              <ul
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '0.65rem',
+                  margin: 0,
+                  padding: 0,
+                  listStyle: 'none',
+                }}
+              >
+                {scalabilityNotes.map((note, i) => (
+                  <li
+                    key={i}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: '0.65rem',
+                      fontSize: '0.85rem',
+                      color: 'var(--text-2)',
+                      lineHeight: 1.6,
+                    }}
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{
+                        width: 22,
+                        height: 22,
+                        borderRadius: 'var(--radius-xs)',
+                        background: 'var(--accent-soft)',
+                        border: '1px solid var(--accent-border)',
+                        color: 'var(--accent)',
+                        fontSize: '0.65rem',
+                        fontWeight: 700,
+                        fontFamily: 'var(--font-mono)',
+                        fontVariantNumeric: 'tabular-nums',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                        marginTop: 2,
+                      }}
+                    >
+                      {String(i + 1).padStart(2, '0')}
+                    </span>
+                    <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{note}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )}
         </div>
       )}
 
-      {/* Mermaid Diagram */}
-      {data.mermaidDiagram && (
-        <div style={card}>
-          <SectionLabel text="Architecture Diagram" action={<CopyButton text={data.mermaidDiagram} label="Copy Mermaid" />} />
-          {diagramError ? (
-            <div style={{ background: 'rgba(239,68,68,0.07)', border: '1px solid rgba(239,68,68,0.2)', borderRadius: 12, padding: '1rem' }}>
-              <p style={{ fontSize: '0.875rem', color: '#f87171', marginBottom: '0.75rem' }}>Diagram rendering failed. Raw Mermaid source:</p>
-              <pre style={{ fontSize: '0.75rem', color: '#94a3b8', overflowX: 'auto', fontFamily: 'monospace', margin: 0 }}>{data.mermaidDiagram}</pre>
-            </div>
-          ) : (
-            <div ref={mermaidRef} className="mermaid-container" style={{ overflowX: 'auto', display: 'flex', justifyContent: 'center', background: '#0d0f1c', borderRadius: 12, padding: '1rem' }} />
-          )}
-        </div>
+      {/* Detailed Explanation */}
+      {detailedExplanation && (
+        <section className="section" aria-label="Architecture deep dive">
+          <SectionLabel
+            text="Architecture Deep Dive"
+            action={
+              <CopyButton
+                text={detailedExplanation}
+                label="Copy Notes"
+                copiedLabel="Copied"
+                size={13}
+                ariaLabel="Copy architecture deep dive"
+                className="btn-secondary"
+                style={{ fontSize: '0.75rem', padding: '0.375rem 0.68rem' }}
+              />
+            }
+          />
+          <SafeMarkdown content={detailedExplanation} />
+        </section>
       )}
     </div>
   );

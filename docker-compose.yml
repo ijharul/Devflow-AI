@@ -14,13 +14,17 @@ services:
       - CLIENT_URL=http://localhost:3000
     restart: unless-stopped
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:5000/api/health"]
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5000/api/health"]
       interval: 30s
       timeout: 5s
+      start_period: 15s
       retries: 3
 
   client:
-    build: ./client
+    build:
+      context: ./client
+      args:
+        VITE_API_URL: /api
     container_name: devflow-client
     ports:
       - "3000:80"
@@ -28,3 +32,9 @@ services:
       server:
         condition: service_healthy
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:80/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3

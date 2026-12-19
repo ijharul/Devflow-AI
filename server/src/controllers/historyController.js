@@ -1,6 +1,9 @@
+const mongoose = require('mongoose');
 const History = require('../models/History');
 
 const VALID_TYPES = ['system-design', 'devops', 'chat', 'code-analyzer', 'error-debug', 'interview', 'whatif', 'comparison'];
+
+const isValidObjectId = (id) => typeof id === 'string' && mongoose.Types.ObjectId.isValid(id);
 
 /**
  * GET /api/history
@@ -12,12 +15,27 @@ const getAll = async (req, res, next) => {
 
     const filter = { user: req.user.id };
 
-    if (type !== 'all' && VALID_TYPES.includes(type)) {
+    if (type !== undefined && type !== '' && type !== 'all') {
+      if (typeof type !== 'string' || !VALID_TYPES.includes(type)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid history type. Must be one of: all, ${VALID_TYPES.join(', ')}`,
+        });
+      }
       filter.type = type;
     }
 
-    if (starred === 'true') {
-      filter.starred = true;
+    if (starred !== undefined && starred !== '') {
+      if (starred === 'true') {
+        filter.starred = true;
+      } else if (starred === 'false') {
+        filter.starred = false;
+      } else {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid starred filter. Must be true or false.',
+        });
+      }
     }
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
@@ -54,6 +72,10 @@ const getAll = async (req, res, next) => {
  */
 const getOne = async (req, res, next) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid history ID.' });
+    }
+
     const item = await History.findOne({ _id: req.params.id, user: req.user.id });
 
     if (!item) {
@@ -71,6 +93,10 @@ const getOne = async (req, res, next) => {
  */
 const deleteOne = async (req, res, next) => {
   try {
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid history ID.' });
+    }
+
     const item = await History.findOneAndDelete({ _id: req.params.id, user: req.user.id });
 
     if (!item) {
@@ -88,14 +114,19 @@ const deleteOne = async (req, res, next) => {
  */
 const toggleStar = async (req, res, next) => {
   try {
-    const item = await History.findOne({ _id: req.params.id, user: req.user.id });
+    if (!isValidObjectId(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid history ID.' });
+    }
+
+    const item = await History.findOneAndUpdate(
+      { _id: req.params.id, user: req.user.id },
+      [{ $set: { starred: { $not: '$starred' } } }],
+      { returnDocument: 'after', updatePipeline: true }
+    );
 
     if (!item) {
       return res.status(404).json({ success: false, message: 'History item not found.' });
     }
-
-    item.starred = !item.starred;
-    await item.save();
 
     res.json({ success: true, data: { starred: item.starred } });
   } catch (err) {
@@ -114,7 +145,13 @@ const clearAll = async (req, res, next) => {
 
     const filter = { user: req.user.id, starred: false };
 
-    if (type && type !== 'all' && VALID_TYPES.includes(type)) {
+    if (type !== undefined && type !== '' && type !== 'all') {
+      if (typeof type !== 'string' || !VALID_TYPES.includes(type)) {
+        return res.status(400).json({
+          success: false,
+          message: `Invalid history type. Must be one of: all, ${VALID_TYPES.join(', ')}`,
+        });
+      }
       filter.type = type;
     }
 
@@ -126,4 +163,4 @@ const clearAll = async (req, res, next) => {
   }
 };
 
-module.exports = { getAll, getOne, deleteOne, toggleStar, clearAll };
+module.exports = { getAll, getOne, deleteOne, toggleStar, clearAll, VALID_TYPES };
